@@ -170,7 +170,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     src = f"#if __has_include({h}) || __has_embed({h}) || __has_include_next({h})\n#error found\n#endif\n"
                     assert errors(src, "gnu23", **kw) == [], (name, kw)
                     seen.append([errors(f"#{d} {h}\n", "gnu23", **kw) for d in ("include", "include_next", "import", "embed")])
-                assert repr(seen[0]).replace(name, "NAME") == repr(seen[1]).replace(missing, "NAME"), seen
+                assert [[e.replace(name, "NAME") for e in es] for es in seen[0]] == [[e.replace(missing, "NAME") for e in es] for es in seen[1]], seen
                 assert all("No such file" in e for s in seen for es in s for e in es) and all(s for s in seen[0]), seen
     assert "No such file" in errors("#include <next.h>\n", include_dirs=[inc], system_include_dirs=[out], include_roots=[inc])[0]
     # What may be read, by any path

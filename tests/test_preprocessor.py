@@ -296,8 +296,9 @@ assert " ".join(r.text.split()).count("int a;") == 1
 assert [ln for ln in r.text.split("\n") if ln and not ln.startswith("#")] == [
     "int a;", "int b;", "int c1;", "int c2;", "int s;", "int q;", "ok"], r.text
 assert [i.replace(os.sep, "/") for i in r.includes] == ["main.c", "inc/a.h", "inc/b.h", "inc/c.h", "sys/c.h", "sys/s.h", "inc/sub/q.h"], r.includes
-assert '# 1 "sys/s.h" 1 3' in r.text  # a system header
-assert re.search(r'# 1 "inc/a.h" 1\n', r.text) and re.search(r'# 9 "main.c" 2\n', r.text)
+markers = r.text.replace(r"\\", "/")  # (Windows: a backslash after the directory)
+assert '# 1 "sys/s.h" 1 3' in markers  # a system header
+assert re.search(r'# 1 "inc/a.h" 1\n', markers) and re.search(r'# 9 "main.c" 2\n', markers)
 try:
     INC.preprocess("#include <none.h>\nint x;\n", "main.c")
     raise AssertionError("expected an error")
