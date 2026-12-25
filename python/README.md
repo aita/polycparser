@@ -384,7 +384,7 @@ The parsers are not in the repository. polypact generates them from the grammars
 PyPI has them. In a checkout of [the repository](https://github.com/aita/polycparser):
 
 ```
-python3 generate.py --install-polypact     # once: the revision of polypact that generate.py names (needs cargo)
+python3 generate.py --install-polypact     # once: the version of polypact that generate.py names (needs cargo)
 python3 generate.py                        # writes the parsers into python/src/polycparser
 cd python
 python3 setup.py build_ext --inplace       # optional: the extensions (needs setuptools, Cython and a C compiler)
@@ -392,7 +392,7 @@ PYTHONPATH=src python3 tests/run.py
 ```
 
 The grammars are also examples of polypact ([`examples/c`](https://github.com/aita/polypact/tree/main/examples/c)), which tests
-them in all its target languages. Change them there first, then copy them here and set `POLYPACT_REV` in `generate.py`.
+them in all its target languages. Change them there first, then copy them here and set `POLYPACT_VERSION` in `generate.py`.
 
 ## License
 

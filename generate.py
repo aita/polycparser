@@ -5,7 +5,7 @@ _polypact_c_pp.pyx, built by python/setup.py with Cython).
     python3 generate.py [OUTPUT_DIR]
 
 polypact is the one in $POLYPACT, else the one in build/polypact, else `polypact` on PATH. The parsers are
-made and tested with one revision of it, POLYPACT_REV; to install that in build/polypact, with cargo:
+made and tested with one version of it, POLYPACT_VERSION; to install that in build/polypact, with cargo:
 
     python3 generate.py --install-polypact
 """
@@ -18,14 +18,13 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-POLYPACT_REPO = "https://github.com/aita/polypact"
-POLYPACT_REV = "760e110cbbf054fb150f2d2f5c890094f82fdbb8"
+POLYPACT_VERSION = "0.1.0"
 POLYPACT_ROOT = os.path.join(HERE, "build", "polypact")
 GRAMMARS = ("c.polypact", "c_pp.polypact")
 
 
 def install_polypact() -> None:
-    cmd = ["cargo", "install", "--locked", "--git", POLYPACT_REPO, "--rev", POLYPACT_REV, "--root", POLYPACT_ROOT, "polypact"]
+    cmd = ["cargo", "install", "--locked", "--version", POLYPACT_VERSION, "--root", POLYPACT_ROOT, "polypact"]
     subprocess.run(cmd, check=True)
 
 

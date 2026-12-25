@@ -16,7 +16,7 @@ There is only the Python package so far.
 ## Development
 
 ```
-python3 generate.py --install-polypact     # once: the revision of polypact that generate.py names (needs cargo)
+python3 generate.py --install-polypact     # once: the version of polypact that generate.py names (needs cargo)
 python3 generate.py                        # writes the parsers
 ```
 
