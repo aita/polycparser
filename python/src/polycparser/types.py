@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+import functools
 import re
 import typing as t
 
-from . import c
+from . import _builtins, c
 from ._safety import AST_DEPTH, recursion_limit
 
 __all__ = [
@@ -552,6 +553,9 @@ CODES = {
     "PC1018": "not-an-integer",
     "PC1019": "jump-into-scope",
     "PC1020": "function-redefinition",
+    "PC1021": "invalid-builtin-argument",
+    "PC1022": "invalid-asm-operand",
+    "PC1023": "invalid-attribute-argument",
     "PC1051": "implicit-function-declaration",
     "PC1052": "int-conversion",
     "PC1053": "incompatible-pointer-types",
@@ -562,6 +566,7 @@ CODES = {
     "PC1058": "static-assertion-failed",
     "PC1059": "duplicate-case-value",
     "PC1060": "case-outside-range",
+    "PC1061": "ignored-attribute",
 }
 
 
@@ -586,7 +591,7 @@ def check(unit: c.TranslationUnit, info: TypeInfo | None = None) -> TypeInfo:
 class _V:
     """What is known of an expression beside its type."""
 
-    __slots__ = ("bits", "lv", "nc", "null_ptr", "reg", "ty", "val", "var")
+    __slots__ = ("bits", "folded", "lv", "nc", "null_ptr", "reg", "ty", "val", "var")
 
     def __init__(self, ty: Type, lv: bool = False, val: int | None = None, nc: bool = False) -> None:
         self.ty = ty
@@ -595,13 +600,14 @@ class _V:
         self.nc = nc  # certainly not constant
         self.var = False  # an lvalue that is, or is in, a variable whose value is not constant
         self.null_ptr = False  # (void *)0
+        self.folded = False  # val is not that of a constant expression, though GCC knows it
         self.reg = False  # in a register variable
         self.bits: int | None = None  # a bit-field with this width
 
     @property
     def null(self) -> bool:
         """Whether it is a null pointer constant."""
-        return self.null_ptr or self.val == 0 and _integral(self.ty)
+        return self.null_ptr or self.val == 0 and _integral(self.ty) and not self.folded
 
 
 class _Sym:
@@ -623,53 +629,145 @@ class _Sym:
 #: The variably modified declarations in scope: the last one, and those before it
 _VM = tuple[t.Any, str]
 _BAD = _V(UNKNOWN)
+_T = t.TypeVar("_T")
+_IMPLICIT = Function(INT, None)
 _Names = dict[str, _Sym]
 _Tags = dict[str, RecordDecl | EnumDecl]
 
 
-def _signature(returns: str, names: str) -> dict[str, Function]:
-    types = {"void": VOID, "int": INT, "long": LONG, "llong": LLONG, "ulong": ULONG, "double": DOUBLE, "float": FLOAT, "ldouble": LDOUBLE,
-             "ptr": Pointer(VOID), "str": _CHAR_PTR, "bool": BOOL, "u16": USHORT, "u32": UINT, "u64": ULONG}
-    f = Function(types[returns], None)
-    return {n: f for n in names.split()}
+def _va_list() -> Type:
+    # struct __va_list_tag[1] on x86-64
+    d = RecordDecl("struct", "__va_list_tag", [Member("gp_offset", UINT), Member("fp_offset", UINT, offset=4),
+                   Member("overflow_arg_area", Pointer(VOID), offset=8), Member("reg_save_area", Pointer(VOID), offset=16)], 24, 8)
+    d.names = {m.name: m for m in d.members or () if m.name}
+    return Array(Record(d), 1)
 
 
-_MATH = ("acos acosh asin asinh atan atan2 atanh cbrt ceil copysign cos cosh erf erfc exp exp10 exp2 expm1 fabs fdim floor fma fmax "
-         "fmin fmod gamma hypot j0 j1 jn ldexp lgamma log log10 log1p log2 logb modf nearbyint nextafter nexttoward pow powi "
-         "remainder remquo rint round scalb scalbln scalbn significand sin sinh sqrt tan tanh tgamma trunc y0 y1 yn huge_val inf nan nans")
-_BUILTINS: dict[str, Function] = {
-    **_signature("ptr", "malloc calloc realloc alloca memcpy memmove memset memchr mempcpy aligned_alloc memccpy frame_address "
-                        "return_address extract_return_addr assume_aligned alloca_with_align apply_args apply __memcpy_chk __memmove_chk "
-                        "__memset_chk __mempcpy_chk thread_pointer aggregate_incoming_address"),
-    **_signature("str", "strcpy strncpy strcat strncat strchr strrchr strstr strpbrk strdup strndup index rindex stpcpy stpncpy "
-                        "__strcpy_chk __strncpy_chk __strcat_chk __strncat_chk __stpcpy_chk __stpncpy_chk FILE FUNCTION"),
-    **_signature("ulong", "strlen strnlen strspn strcspn object_size dynamic_object_size"),
-    **_signature("int", "strcmp strncmp memcmp strcasecmp strncasecmp bcmp printf fprintf sprintf snprintf vprintf vsprintf vsnprintf "
-                        "vfprintf puts putchar fputs fputc putc scanf sscanf abs isalnum isalpha isdigit isspace isupper islower "
-                        "tolower toupper ffs clz ctz clrsb popcount parity ffsl clzl ctzl clrsbl popcountl parityl ffsll clzll ctzll clrsbll "
-                        "popcountll parityll isnan isinf isfinite isnormal isgreater isgreaterequal isless islessequal islessgreater "
-                        "isunordered signbit signbitf signbitl isinf_sign fpclassify finite finitef finitel isinff isinfl isnanf isnanl "
-                        "setjmp constant_p types_compatible_p "
-                        "LINE eh_return_data_regno cpu_supports cpu_is cpu_init ilogb ilogbf ilogbl irint irintf irintl issignaling "
-                        "execl execlp execle execv execvp execve fork __sprintf_chk __snprintf_chk __vsprintf_chk __vsnprintf_chk __printf_chk __fprintf_chk"),
-    **_signature("long", "labs lrint lrintf lrintl lround lroundf lroundl lfloor lceil expect expect_with_probability"),
-    **_signature("llong", "llabs llrint llrintf llrintl llround llroundf llroundl"),
-    **_signature("void", "abort exit _exit _Exit trap unreachable va_start va_end va_copy prefetch free bzero bcopy longjmp return "
-                         "__clear_cache stack_restore eh_return init_trampoline unwind_init"),
-    **_signature("ptr", "stack_save"),
-    **_signature("double", _MATH), **_signature("float", " ".join(n + "f" for n in _MATH.split())),
-    **_signature("ldouble", " ".join(n + "l" for n in _MATH.split())),
-    **_signature("bool", "add_overflow sub_overflow mul_overflow sadd_overflow saddl_overflow saddll_overflow uadd_overflow "
-                         "uaddl_overflow uaddll_overflow ssub_overflow ssubl_overflow ssubll_overflow usub_overflow usubl_overflow "
-                         "usubll_overflow smul_overflow smull_overflow smulll_overflow umul_overflow umull_overflow umulll_overflow "
-                         "add_overflow_p sub_overflow_p mul_overflow_p has_attribute"),
-    **_signature("u16", "bswap16"), **_signature("u32", "bswap32"), **_signature("u64", "bswap64"),
+_VA_LIST = _va_list()
+_VA_TAG = t.cast(Record, _VA_LIST.of).decl  # type: ignore[attr-defined]
+_WORDS = {"void": VOID, "char": CHAR, "int": INT, "long": LONG, "llong": LLONG, "ulong": ULONG, "ullong": ULLONG, "uint": UINT, "ushort": USHORT,
+          "uchar": UCHAR, "u128": UINT128, "double": DOUBLE, "float": FLOAT, "ldouble": LDOUBLE, "_Bool": BOOL, "va_list": _VA_LIST,
+          "_Decimal32": _EXT_FLOATS["_Decimal32"], "_Decimal64": _EXT_FLOATS["_Decimal64"], "_Decimal128": _EXT_FLOATS["_Decimal128"]}
+_SUFFIXES: dict[str, Type] = {"": DOUBLE, "f": FLOAT, "l": LDOUBLE, "f16b": _EXT_FLOATS["__bf16"], **{
+    f"f{n}": _EXT_FLOATS[f"_Float{n}"] for n in ("16", "32", "64", "128", "32x", "64x")}, **{f"d{n}": _EXT_FLOATS[f"_Decimal{n}"] for n in ("32", "64", "128")}}
+
+
+def _signature_type(text: str, floating: Type) -> Type:
+    """A type as _builtins.py has it; floating: for T."""
+    if "(*)" in text:
+        return Pointer(Function(VOID, None))
+    ty: Type | None = None
+    quals = 0
+    is_complex = False
+    for word in re.findall(r"\w+|\*", text):
+        if word == "*":
+            ty = Pointer(qualified(ty or UNKNOWN, quals))
+            quals = 0
+        elif word in ("const", "volatile"):
+            quals |= CONST if word == "const" else VOLATILE
+        elif word == "_Complex":
+            is_complex = True
+        else:
+            ty = floating if word == "T" else _WORDS[word]
+            if is_complex:
+                ty = Complex(t.cast("Floating | Integer", ty))
+    return qualified(ty or UNKNOWN, quals)
+
+
+def _signature(text: str, floating: Type) -> Function:
+    at = text.index("(")
+    params = re.findall(r"void \(\*\)\(\)|[^,]+", text[at + 1:-1])
+    returns = _signature_type(text[:at], floating)
+    if params == ["?"]:
+        return Function(returns, None)
+    variadic = bool(params) and params[-1].strip() == "..."
+    types = [_signature_type(p, floating) for p in (params[:-1] if variadic else params)]
+    return Function(returns, tuple(Pointer(p.of) if isinstance(p, Array) else p for p in types), variadic)
+
+
+@functools.cache
+def _signatures() -> dict[str, tuple[str, bool, bool]]:
+    """The functions of _builtins.py by name: the type, whether it is of a family with suffixes, and whether it is of the library."""
+    out = {}
+    for text, family, library in ((_builtins.ONLY_T, True, False), (_builtins.ONLY, False, False),
+                                  (_builtins.LIBRARY_T, True, True), (_builtins.LIBRARY, False, True)):
+        for line in text.replace("\n    ", " ").splitlines():
+            signature, _, names = line.rpartition("): ")
+            for name in names.split():
+                out[name] = (signature + ")", family, library)
+    return out
+
+
+@functools.cache
+def _builtin(name: str, library: bool = False) -> Function | None:
+    """The type of the builtin function with a name (after `__builtin_`); library: only if it is one of the library."""
+    all_ = _signatures()
+    found = all_.get(name)
+    if found is not None and not found[1]:
+        return None if library and not found[2] else _signature(found[0], DOUBLE)
+    m = _SUFFIXED.match(name)
+    for stem, suffix in ((name, ""), (m[1], m[2]) if m is not None else ("", "")):
+        found = all_.get(stem)
+        if found is not None and found[1]:
+            return None if library and not found[2] else _signature(found[0], _SUFFIXES[suffix])
+    return None
+
+
+_SUFFIXED = re.compile(r"(\w+?)(f16b|f(?:16|32|64|128|32x|64x)|d(?:32|64|128)|f|l)\Z")
+#: The number of arguments of the generic builtins that check() knows, and what they return if that is always the same
+_GENERIC: dict[str, tuple[int, int, Type]] = {
+    **{n: (1, 1, INT) for n in ("isfinite", "isinf", "isinf_sign", "isnan", "isnormal", "issignaling", "signbit", "constant_p")},
+    **{n: (2, 2, INT) for n in ("isgreater", "isgreaterequal", "isless", "islessequal", "islessgreater", "isunordered", "iseqsig")},
+    "fpclassify": (6, 6, INT), "assume_aligned": (2, 3, Pointer(VOID)),
+    **{f"{n}_overflow{p}": (3, 3, BOOL) for n in ("add", "sub", "mul") for p in ("", "_p")},
+    "clear_padding": (1, 1, VOID), "choose_expr": (3, 3, UNKNOWN), "complex": (2, 2, UNKNOWN),
+    **{n: (1, 2, INT) for n in ("clzg", "ctzg")}, **{n: (1, 1, INT) for n in ("clrsbg", "ffsg", "parityg", "popcountg")},
 }
-_BUILTINS["memcmp_eq"] = _BUILTINS["memcmp"]
-_CONSTANT_BUILTINS = re.compile(r"__builtin_(constant_p|types_compatible_p|huge_val|inf|nan|fabs|copysign|offsetof|bswap|clz|ctz|popcount|"
-                                r"parity|ffs|clrsb|strlen|object_size|choose_expr|expect|is|sign|abs|labs|llabs|LINE|FILE|FUNCTION|\w+_overflow_p|"
-                                r"shuffle|complex|classify|assoc|round|ceil|floor|trunc|sqrt|pow|str|mem|f?max|f?min|fma)")
-_LIBRARY = frozenset(n for n in _BUILTINS if "_chk" not in n)
+def _each(names: str, value: _T) -> dict[str, _T]:
+    return dict.fromkeys(names.split(), value)
+
+
+#: The number of arguments (the least, the most; None: any) of GCC's attributes, but for those that take one or none and check nothing
+_ATTRIBUTES: dict[str, tuple[int, int | None]] = {
+    **_each("packed nocommon common noreturn volatile noinline noclone no_icf noipa leaf always_inline gnu_inline artificial flatten used "
+            "unused const transparent_union weak no_instrument_function returns_twice pure novops nothrow may_alias "
+            "warn_unused_result cold hot returns_nonnull designated_init nonstring noinit", (0, 0)),
+    **_each("scalar_storage_order mode section strict_flex_array counted_by ifunc alias vector_size visibility tls_model cleanup warning "
+            "error alloc_align zero_call_used_regs copy format_arg", (1, 1)),
+    **_each("constructor destructor aligned warn_if_not_aligned weakref deprecated unavailable sentinel", (0, 1)),
+    **_each("alloc_size assume_aligned patchable_function_entry", (1, 2)),
+    **_each("no_sanitize target target_clones optimize symver", (1, None)),
+    "nonnull": (0, None), "malloc": (0, 2), "access": (1, 3), "format": (3, 3),
+}
+#: Those that need a look even without arguments
+_BARE = frozenset(n for n, (least, _) in _ATTRIBUTES.items() if least) | {"nonnull", "returns_nonnull", "sentinel"}
+#: What GCC says if the argument is no string
+_STRINGS = {
+    "section": "section attribute argument not a string constant", "visibility": "visibility argument not a string",
+    "tls_model": "'tls_model' argument not a string", "alias": "attribute 'alias' argument not a string", "ifunc": "attribute 'ifunc' argument not a string",
+    "weakref": "attribute 'alias' argument not a string", "no_sanitize": "'no_sanitize' argument not a string",
+    "target": "attribute 'target' argument is not a string", "deprecated": "deprecated message is not a string",
+    "unavailable": "the message attached to 'unavailable' is not a string",
+}
+#: The strings that an attribute takes
+_CHOICES = {
+    "visibility": ("attribute 'visibility'", ("default", "hidden", "protected", "internal")),
+    "tls_model": ("'tls_model'", ("local-exec", "initial-exec", "local-dynamic", "global-dynamic")),
+    "scalar_storage_order": ("attribute 'scalar_storage_order'", ("big-endian", "little-endian")),
+}
+#: Those whose arguments are the numbers of parameters, or that ask for a kind of function
+_OF_FUNCTIONS = frozenset(_each("nonnull returns_nonnull sentinel alloc_size alloc_align assume_aligned access format format_arg", None))
+_ACCESS = ("read_only", "read_write", "write_only", "none")
+_MOST_ALIGNMENT = 1 << 28
+_ATOMICS: dict[str, int] = {
+    **{f"__sync_fetch_and_{n}": 2 for n in ("add", "sub", "or", "and", "xor", "nand")},
+    **{f"__sync_{n}_and_fetch": 2 for n in ("add", "sub", "or", "and", "xor", "nand")},
+    "__sync_bool_compare_and_swap": 3, "__sync_val_compare_and_swap": 3, "__sync_lock_test_and_set": 2, "__sync_lock_release": 1,
+    **{f"__atomic_fetch_{n}": 3 for n in ("add", "sub", "or", "and", "xor", "nand")},
+    **{f"__atomic_{n}_fetch": 3 for n in ("add", "sub", "or", "and", "xor", "nand")},
+    "__atomic_load_n": 2, "__atomic_store_n": 3, "__atomic_exchange_n": 3, "__atomic_compare_exchange_n": 6,
+    "__atomic_load": 3, "__atomic_store": 3, "__atomic_exchange": 4, "__atomic_compare_exchange": 6,
+}
 
 _MODES = {
     "QI": (SCHAR, UCHAR), "HI": (SHORT, USHORT), "SI": (INT, UINT), "DI": (LONG, ULONG), "TI": (INT128, UINT128),
@@ -747,10 +845,11 @@ def _void_ptr(ty: Type) -> bool:
 class _Function:
     """The function whose body is read."""
 
-    __slots__ = ("gotos", "labels", "returns", "undeclared")
+    __slots__ = ("gotos", "labels", "returns", "undeclared", "variadic")
 
-    def __init__(self, returns: Type) -> None:
+    def __init__(self, returns: Type, variadic: bool) -> None:
         self.returns = returns
+        self.variadic = variadic
         self.undeclared: set[str] = set()
         self.labels: dict[str, list[_VM | None]] = {}  # what is in scope at each
         self.gotos: list[tuple[c.Loc, str, _VM | None]] = []
@@ -783,7 +882,7 @@ class _Checker:
         self.c89 = unit.dialect.std is c.Edition.C89
         self.c23 = unit.dialect.std is c.Edition.C23
         self.gnu = unit.dialect.gnu
-        self.globals: _Names = {"__builtin_va_list": _Sym("typedef", self._va_list()), "__int128_t": _Sym("typedef", INT128),
+        self.globals: _Names = {"__builtin_va_list": _Sym("typedef", _VA_LIST), "__int128_t": _Sym("typedef", INT128),
                                 "__uint128_t": _Sym("typedef", UINT128)}
         self.names: list[_Names] = [self.globals]
         self.externals: _Names = {}  # the last declaration of each name with linkage, in any scope
@@ -794,18 +893,15 @@ class _Checker:
         self.vms: list[_VM | None] = [None]  # beside names: the last variably modified declaration in scope
         self.switch: _Switch | None = None
         self.tentative: list[tuple[str, _Sym, c.Loc]] = []
+        self.undeclared: set[str] = set()  # reported at file scope
+        self.checked: set[int] = set()  # the attributes whose arguments attribute() has checked
+        self.attr_values: dict[int, _V] = {}
+        # Those of _OF_FUNCTIONS that wait for the type: name, arguments, their values, location
+        self.waiting: list[tuple[str, t.Sequence[c.Expr], list[_V], c.Loc]] = []
         self.exprs: dict[type, t.Callable[[t.Any], _V]] = {
             getattr(c, n[2:]): getattr(self, n) for n in dir(self) if n.startswith("e_")}
         self.stmts: dict[type, t.Callable[[t.Any], None]] = {
             getattr(c, n[2:]): getattr(self, n) for n in dir(self) if n.startswith("s_")}
-
-    @staticmethod
-    def _va_list() -> Type:
-        # struct __va_list_tag[1] on x86-64
-        d = RecordDecl("struct", "__va_list_tag", [Member("gp_offset", UINT), Member("fp_offset", UINT, offset=4),
-                       Member("overflow_arg_area", Pointer(VOID), offset=8), Member("reg_save_area", Pointer(VOID), offset=16)], 24, 8)
-        d.names = {m.name: m for m in d.members or () if m.name}
-        return Array(Record(d), 1)
 
     def error(self, code: str, loc: c.Loc, message: str) -> None:
         self.reports.append(Report("error", code, message, loc))
@@ -865,12 +961,17 @@ class _Checker:
 
     # ------------------------------------------------ Specifiers
 
-    def attributes(self, attrs: t.Iterable[c.Attribute]) -> dict[str, list[t.Any]]:
-        """Those that matter here: the arguments by name."""
+    def attributes(self, attrs: t.Iterable[c.Attribute], of_pointer: bool = False) -> dict[str, list[t.Any]]:
+        """Those that matter here: the arguments by name. of_pointer: they are after the `*` of a declarator."""
         out: dict[str, list[t.Any]] = {}
         for a in attrs:
             for item in t.cast("c.GnuAttribute | c.StdAttribute", a).items:
                 name = item.name.strip("_")
+                if (item.args is not None or name in _BARE) and id(item) not in self.checked:
+                    self.checked.add(id(item))
+                    if of_pointer and name == "visibility":
+                        continue  # (GCC ignores it)
+                    self.attribute(name, item, a.loc)
                 if name in ("aligned", "packed", "vector_size", "mode", "transparent_union", "copy", "ms_struct", "gnu_inline"):
                     out[name] = [] if item.args is None else list(item.args.args if isinstance(item.args, c.AttrExprs) else t.cast(c.AttrTokens, item.args).tokens)
         return out
@@ -880,8 +981,224 @@ class _Checker:
             return 16
         if isinstance(args[0], (c.ATok, c.AGroup)):
             return int(args[0].text) if len(args) == 1 and isinstance(args[0], c.ATok) and args[0].text.isdigit() else 0
-        v = self.expr(args[0]).val
-        return v if v is not None and v > 0 else 0
+        v = self.attr_value(args[0]).val
+        return v if v is not None and v > 0 and not v & v - 1 else 0
+
+    def attr_value(self, e: c.Expr) -> _V:
+        """The value of an argument of an attribute, which is looked at only once."""
+        v = self.attr_values.get(id(e))
+        if v is None:
+            v = self.attr_values[id(e)] = self.value(e)
+        return v
+
+    def attribute(self, name: str, item: c.AttrItem, loc: c.Loc) -> None:
+        """Check the arguments of an attribute, as far as they can be without what it is of."""
+        if isinstance(item.args, c.AttrTokens) or name not in _ATTRIBUTES:
+            return
+        args = item.args.args if isinstance(item.args, c.AttrExprs) else ()
+        if args:
+            loc = args[0].loc
+        least, most = _ATTRIBUTES[name]
+        if len(args) < least or most is not None and len(args) > most:
+            self.error("PC1023", loc, f"wrong number of arguments specified for '{name}' attribute")
+            return
+        first = args[0] if args else None
+        if name == "cleanup":
+            sym = self.lookup(first.name) if isinstance(first, c.Ident) else None
+            if self.fn is not None and (sym is None or not isinstance(sym.ty, (Function, Unknown))):
+                self.error("PC1023", loc, "cleanup argument not a function" if isinstance(first, c.Ident) else "cleanup argument not an identifier")
+            return
+        if name in ("mode", "counted_by"):
+            return
+        if name in ("access", "format"):
+            if isinstance(first, c.Ident):
+                kind = first.name[2:-2] if first.name.startswith("__") and first.name.endswith("__") else first.name
+                if name == "access" and not kind.startswith(_ACCESS):
+                    self.error("PC1023", loc, f"attribute 'access' invalid mode '{first.name}'; expected one of 'read_only', 'read_write', 'write_only', or 'none'")
+                    return
+                if name == "format" and kind.removeprefix("gnu_") not in ("printf", "scanf", "strftime", "strfmon"):
+                    return
+            elif name == "access":
+                if not isinstance(first, c.Call):
+                    self.error("PC1023", loc, "attribute 'access' mode is not an identifier; expected one of 'read_only', 'read_write', 'write_only', or 'none'")
+                return
+            self.waiting.append((name, args, [_BAD, *(self.attr_value(x) for x in args[1:])], loc))
+            return
+        vs = [self.attr_value(x) for x in args]
+        if name in _OF_FUNCTIONS:
+            self.waiting.append((name, args, vs, loc))
+        if first is None:
+            return
+        v = vs[0]
+        text = first if isinstance(first, c.StringLit) else None
+        if name in ("aligned", "warn_if_not_aligned"):
+            self.check_alignment(v, loc, "PC1023")
+            if v.val == 0:
+                self.warn("PC1061", loc, "requested alignment '0' is not a positive power of 2")
+        elif name in ("constructor", "destructor"):
+            if not isinstance(v.ty, Unknown) and (not _integral(v.ty) or v.nc or v.val is not None and not 0 <= v.val <= 65535):
+                self.error("PC1023", loc, f"{name} priorities must be integers from 0 to 65535 inclusive")
+        elif name in _STRINGS or name in _CHOICES:
+            if text is None and name in _STRINGS:
+                if not isinstance(v.ty, Unknown):
+                    self.error("PC1023", loc, _STRINGS[name])
+            elif name in _CHOICES:
+                what, choices = _CHOICES[name]
+                if text is None or self.text(text.parts) not in choices:
+                    self.error("PC1023", loc, f"{what} argument must be one of {', '.join(f'{chr(39)}{x}{chr(39)}' for x in choices[:-1])}"
+                                              f"{',' if len(choices) > 2 else ''} or '{choices[-1]}'")
+
+    def check_alignment(self, v: _V, loc: c.Loc, code: str) -> None:
+        if isinstance(v.ty, Unknown):
+            return
+        if not _integral(v.ty) or v.val is None:
+            if not _integral(v.ty) or v.nc:
+                self.error(code, loc, "requested alignment is not an integer constant")
+        elif v.val < 0 or v.val & v.val - 1:
+            self.error(code, loc, f"requested alignment '{v.val}' is not a positive power of 2")
+        elif v.val > _MOST_ALIGNMENT:
+            self.error(code, loc, f"requested alignment '{v.val}' exceeds maximum {_MOST_ALIGNMENT}")
+
+    def of_function(self, ty: Type) -> None:
+        """Check the attributes that waited for the type of what they are of."""
+        waiting, self.waiting = self.waiting, []
+        if not waiting:
+            return
+        f = ty.to if isinstance(ty, Pointer) else ty
+        if not isinstance(f, Function):
+            return
+        n = len(f.params or ())
+        for name, args, vs, loc in waiting:
+            def ignored(what: str) -> None:
+                self.warn("PC1061", loc, what)  # noqa: B023
+
+            if name in ("alloc_size", "alloc_align", "assume_aligned") and not isinstance(f.returns, (Pointer, Unknown)):
+                ignored(f"'{name}' attribute ignored on a function returning '{f.returns}'")
+            elif name == "returns_nonnull":
+                if not isinstance(f.returns, (Pointer, Unknown)):
+                    self.error("PC1023", loc, "'returns_nonnull' attribute on a function not returning a pointer")
+            elif name == "sentinel":
+                if f.params is None:
+                    ignored("'sentinel' attribute requires prototypes with named arguments")
+                elif not f.variadic:
+                    ignored("'sentinel' attribute only applies to variadic functions")
+                elif vs and (vs[0].nc or not isinstance(vs[0].ty, Unknown) and not _integral(vs[0].ty)):
+                    ignored("requested position is not an integer constant")
+                elif vs and vs[0].val is not None and vs[0].val < 0:
+                    ignored("requested position is less than zero")
+            elif name == "assume_aligned":
+                self.assume_aligned(vs, ignored)
+            elif name == "access":
+                self.access(f, args, vs)
+            elif name == "format":
+                self.format(f, vs, loc)
+            elif not vs:
+                if name == "nonnull" and f.params is None:
+                    self.error("PC1023", loc, "'nonnull' attribute without arguments on a non-prototype")
+            elif name == "format_arg" and not self.is_text(f.returns):
+                self.error("PC1023", loc, "function does not return string type")
+            else:
+                for i, v in enumerate(vs):
+                    if not self.position(f, n, name, v, i + 1 if len(vs) > 1 else 0, loc):
+                        break
+
+    def assume_aligned(self, vs: list[_V], ignored: t.Callable[[str], None]) -> None:
+        align = 0
+        for i, v in enumerate(vs):
+            if v.val is None:
+                if v.nc or not isinstance(v.ty, Unknown) and not _integral(v.ty):
+                    ignored(f"'assume_aligned' attribute argument {i + 1} is not an integer constant")
+                return
+            if v.val < 0:
+                ignored(f"'assume_aligned' attribute argument {v.val} is not positive")
+            elif i == 0:
+                if v.val & v.val - 1 or not v.val:
+                    ignored(f"'assume_aligned' attribute argument {v.val} is not a power of 2")
+                    return
+                align = v.val
+                continue
+            elif v.val >= align:
+                ignored(f"'assume_aligned' attribute argument {v.val} is not in the range [0, {align - 1}]")
+            return
+
+    def is_text(self, ty: Type) -> bool:
+        """Whether it is a pointer to characters (or may be one)."""
+        to = _int_of(unqualified(ty.to)) if isinstance(ty, Pointer) else VOID
+        return isinstance(ty, Unknown) or isinstance(to, Unknown) or isinstance(to, Integer) and to.name in ("char", "signed char", "unsigned char")
+
+    def position(self, f: Function, n: int, name: str, v: _V, i: int, loc: c.Loc) -> bool:
+        """Whether an argument is the number of a parameter that fits (positional_argument of GCC)."""
+        what = f"'{name}' attribute argument{f' {i}' if i else ''}"
+        ty = v.ty
+        if isinstance(ty, Unknown):
+            return False
+        if not _integral(ty):
+            self.warn("PC1061", loc, f"{what} has type '{ty}'")
+            return False
+        if v.val is None:
+            if v.nc:
+                self.warn("PC1061", loc, f"{what} is not an integer constant")
+            return False
+        if v.val == 0:
+            self.warn("PC1061", loc, f"{what} value '0' does not refer to a function parameter")
+            return False
+        if f.params is None:
+            return True
+        if not 1 <= v.val <= n:
+            self.warn("PC1061", loc, f"{what} value '{v.val}' exceeds the number of function parameters {n}")
+            return False
+        p = f.params[v.val - 1]
+        if isinstance(p, Unknown):
+            return True
+        if name in ("format", "format_arg"):
+            if not self.is_text(p):
+                self.error("PC1023", loc, f"{what} value '{v.val}' refers to parameter type '{p}'")
+                return False
+        elif not isinstance(p, Pointer) if name == "nonnull" else not _integral(p) or p == BOOL:
+            self.warn("PC1061", loc, f"{what} value '{v.val}' refers to parameter type '{p}'")
+            return False
+        return True
+
+    def format(self, f: Function, vs: list[_V], loc: c.Loc) -> None:
+        if f.params is None or not self.position(f, len(f.params), "format", vs[1], 2, loc):
+            return
+        first = vs[2].val
+        if first and not (f.variadic and first == len(f.params) + 1):
+            if first > len(f.params) + (not f.variadic):
+                self.error("PC1023", loc, "argument to be formatted is not '...'")
+            else:
+                self.error("PC1023", loc, f"'format' attribute argument 3 value '{first}' does not refer to a variable argument list")
+
+    def access(self, f: Function, args: t.Sequence[c.Expr], vs: list[_V]) -> None:
+        if f.params is None:
+            return
+        name = t.cast(c.Ident, args[0]).name
+        mode = name.strip("_")
+        shown = f"attribute 'access({', '.join([mode, *(str(v.val) for v in vs[1:])])})'"
+        for i, v in enumerate(vs[1:], 1):
+            loc = args[i].loc
+            if v.val is None:
+                if v.nc or not isinstance(v.ty, Unknown) and not _integral(v.ty):
+                    self.error("PC1023", loc, f"attribute 'access' invalid positional argument {i}")
+                return
+            if v.val < 1:
+                self.error("PC1023", loc, f"{shown} invalid positional argument {i}")
+                return
+            if v.val > len(f.params):
+                self.error("PC1023", loc, f"{shown} positional argument {i} value {v.val} exceeds number of function arguments {len(f.params)}")
+                return
+            p = f.params[v.val - 1]
+            if isinstance(p, Unknown):
+                return
+            if i == 1 and not isinstance(p, Pointer):
+                self.error("PC1023", loc, f"{shown} positional argument 1 references non-pointer argument type '{p}'")
+                return
+            if i == 2 and not _integral(p):
+                self.error("PC1023", loc, f"{shown} positional argument 2 references non-integer argument type '{p}'")
+                return
+            if i == 1 and mode in ("write_only", "read_write") and isinstance(p, Pointer) and p.to.quals & CONST:
+                self.error("PC1023", loc, f"{shown} positional argument 1 references 'const'-qualified argument type '{p}'")
+                return
 
     def with_attributes(self, ty: Type, attrs: dict[str, list[t.Any]]) -> Type:
         if "transparent_union" in attrs and isinstance(ty, Record):
@@ -890,7 +1207,10 @@ class _Checker:
             arg = attrs["mode"][0]
             name = (arg.name if isinstance(arg, c.Ident) else arg.text if isinstance(arg, c.ATok) else "").strip("_")
             base = _int_of(unqualified(ty))
-            if name in _MODES and isinstance(base, Integer):
+            if isinstance(base, Record) and (name in _MODES or name in _FLOAT_MODES or name in _COMPLEX_MODES):
+                self.error("PC1023", self.loc_of(arg), f"mode '{name}' applied to inappropriate type")
+                ty = UNKNOWN
+            elif name in _MODES and isinstance(base, Integer):
                 ty = qualified(_MODES[name][not base.signed], ty.quals)
             elif name in _FLOAT_MODES:
                 ty = qualified(_FLOAT_MODES[name], ty.quals)
@@ -900,22 +1220,44 @@ class _Checker:
                 ty = UNKNOWN
         if attrs.get("vector_size"):
             arg = attrs["vector_size"][0]
-            n = int(arg.text) if isinstance(arg, c.ATok) and arg.text.isdigit() else self.expr(arg).val if not isinstance(arg, (c.ATok, c.AGroup)) else None
-            ty = self.vector(ty, n)
+            if isinstance(arg, (c.ATok, c.AGroup)):
+                ty = self.vector(ty, _V(INT, val=int(arg.text) if isinstance(arg, c.ATok) and arg.text.isdigit() else None), arg.loc)
+            else:
+                ty = self.vector(ty, self.attr_value(arg), arg.loc)
         return ty
 
-    def vector(self, ty: Type, n: int | None) -> Type:
-        """The vector of n bytes for the innermost element of ty."""
+    def vector(self, ty: Type, v: _V, loc: c.Loc) -> Type:
+        """The vector with the size of a value in bytes for the innermost element of ty."""
         if isinstance(ty, Pointer):
-            return dataclasses.replace(ty, to=self.vector(ty.to, n))
+            return dataclasses.replace(ty, to=self.vector(ty.to, v, loc))
         if isinstance(ty, Array):
-            return dataclasses.replace(ty, of=self.vector(ty.of, n))
+            return dataclasses.replace(ty, of=self.vector(ty.of, v, loc))
         if isinstance(ty, Function):
-            return dataclasses.replace(ty, returns=self.vector(ty.returns, n))
-        size = sizeof(ty)
-        if not size or not n or n % size or not isinstance(ty, (Integer, Floating)):
+            return dataclasses.replace(ty, returns=self.vector(ty.returns, v, loc))
+        size, n = sizeof(ty), v.val
+        wrong = ""
+        if isinstance(ty, (Unknown, Enum)) or isinstance(v.ty, Unknown):
             return UNKNOWN
-        return qualified(Vector(unqualified(ty), n // size), ty.quals)
+        if not isinstance(ty, (Integer, Floating)) or unqualified(ty) == BOOL or "_BitInt" in ty.name or not size:
+            wrong = "invalid vector type for attribute 'vector_size'"
+        elif not _integral(v.ty) or n is None:
+            if _integral(v.ty) and not v.nc:
+                return UNKNOWN
+            wrong = "'vector_size' attribute argument value is not an integer constant"
+        elif n < 0:
+            wrong = f"'vector_size' attribute argument value '{n}' is negative"
+        elif n >= 1 << 63:
+            wrong = f"'vector_size' attribute argument value '{n}' exceeds 9223372036854775807"
+        elif n % size:
+            wrong = "vector size not an integral multiple of component size"
+        elif n == 0:
+            wrong = "zero vector size"
+        elif n // size & n // size - 1:
+            wrong = f"number of vector components {n // size} not a power of two"
+        if wrong:
+            self.error("PC1023", loc, wrong)
+            return UNKNOWN
+        return qualified(Vector(unqualified(ty), t.cast(int, n) // t.cast(int, size)), ty.quals)
 
     def specifiers(self, specs: t.Iterable[c.Spec], declares: bool = False) -> tuple[Type, set[str], int]:
         """The type of declaration specifiers, their storage classes, and the alignment asked for. declares: there are no
@@ -938,7 +1280,9 @@ class _Checker:
                             if type_align and isinstance(ty, Array):
                                 ty = dataclasses.replace(ty, align=type_align)
                         case c.StructSpec():
+                            waiting, self.waiting = self.waiting, []
                             ty = self.record(x, declares, self.attributes(_following(specs, i)))
+                            self.waiting = waiting
                         case c.EnumSpec():
                             after = self.attributes(_following(specs, i))
                             ty = self.enum(x, declares, after)
@@ -986,7 +1330,9 @@ class _Checker:
                 case c.SAlignType(of):
                     align = max(align, alignof(self.type_name(of)) or 0)
                 case c.SAlignExpr(e):
-                    align = max(align, self.expr(e).val or 0)
+                    v = self.value(e)
+                    self.check_alignment(v, e.loc, "PC1015")
+                    align = max(align, v.val or 0)
                 case _:
                     pass
         if ty is None and "AutoType" not in storage:
@@ -1062,6 +1408,7 @@ class _Checker:
                 own = {**self.attributes(_own(f.specs)), **fattrs, **self.attributes(fd.attrs),
                        **self.attributes(_outer(fd.decl))}
                 ty = self.with_attributes(ty, self.attributes(fd.attrs))
+                self.of_function(ty)
                 m = Member(name, ty, align=max(align, self.alignment(own["aligned"]) if "aligned" in own else 0), packed="packed" in own)
                 m.type_align = type_align if _element(ty) is base else 0
                 loc = self.loc_of(fd.decl) if fd.decl is not None else f.loc
@@ -1181,6 +1528,11 @@ class _Checker:
             s = _Sym("enumerator", d.underlying if d.fixed and d.underlying else ty, value)
             syms.append(s)
             self.names[-1][item.name] = s
+        mode = after.get("mode") or self.attributes(x.attrs).get("mode")
+        if mode and isinstance(mode[0], c.Ident):
+            of = _MODES.get(mode[0].name.strip("_"))
+            if of is not None and not any(_wrap(k, low) == low and _wrap(k, high) == high for k in of):
+                self.error("PC1023", mode[0].loc, "specified mode too small for enumerated values")
         if not d.fixed:
             packed = "packed" in after or "packed" in self.attributes(x.attrs)
             choices = ((UCHAR, SCHAR, USHORT, SHORT) if packed else ()) + (UINT, INT, ULONG, LONG)
@@ -1203,8 +1555,12 @@ class _Checker:
         return r
 
     def type_name(self, n: c.TypeName) -> Type:
+        waiting, self.waiting = self.waiting, []
         ty = self.specifiers(n.specs)[0]
-        return self.declarator(n.decl, ty)[1] if n.decl is not None else ty
+        if n.decl is not None:
+            ty = self.declarator(n.decl, ty)[1]
+        self.waiting = waiting
+        return ty
 
     def declarator(self, d: c.Declarator, ty: Type) -> tuple[str | None, Type]:
         """The name and type of a declarator for specifiers with type ty, whose alignment is type_align if that is not 0."""
@@ -1213,7 +1569,7 @@ class _Checker:
             for qs in d.pointers:
                 q = self.quals(qs)
                 ty = _limited(Pointer(ty, quals=q))
-                attrs = self.attributes(a.attr for a in qs if isinstance(a, c.QAttr))
+                attrs = self.attributes((a.attr for a in qs if isinstance(a, c.QAttr)), True)
                 if attrs:
                     ty = self.with_attributes(ty, attrs)
             x = d.direct
@@ -1298,6 +1654,7 @@ class _Checker:
     def prototype(self, returns: Type, ps: c.Params, x: t.Any) -> Type:
         self.returnable(returns, x)
         self.enter()
+        waiting, self.waiting = self.waiting, []
         types: list[Type] = []
         names: list[str | None] = []
         for i, p in enumerate(ps.params):
@@ -1306,6 +1663,7 @@ class _Checker:
             attrs = self.attributes(p.attrs)
             if attrs:
                 ty = self.with_attributes(ty, attrs)
+            self.of_function(ty)
             if isinstance(ty, Void) and name is None and len(ps.params) == 1:
                 break
             if isinstance(ty, Void) and name is not None:
@@ -1319,6 +1677,7 @@ class _Checker:
                 s.auto = s.defined = True
                 s.reg = "Register" in storage
                 self.names[-1][name] = s
+        self.waiting = waiting
         self.params = (self.names.pop(), self.tags.pop(), names)
         self.vms.pop()
         return _limited(Function(returns, tuple(unqualified(p) for p in types), ps.variadic))
@@ -1346,6 +1705,8 @@ class _Checker:
         if attrs:
             base = self.with_attributes(base, attrs)
         at_file = len(self.names) == 1
+        if not d.inits:
+            self.waiting.clear()
         for x in d.inits:
             self.type_align = type_align
             name, ty = self.declarator(x.decl, base)
@@ -1353,6 +1714,7 @@ class _Checker:
             if own:
                 ty = self.with_attributes(ty, own)
             own.update(self.attributes(_outer(x.decl)))
+            self.of_function(ty)
             if name is None:
                 continue
             loc = self.loc_of(x.decl)
@@ -1508,6 +1870,7 @@ class _Checker:
         attrs = self.attributes(f.attrs)
         if attrs:
             ty = self.with_attributes(ty, attrs)
+        self.of_function(ty)
         if name is None or not isinstance(ty, Function):
             if name is not None:
                 self.declare(name, UNKNOWN, storage, f.loc, True)
@@ -1563,7 +1926,7 @@ class _Checker:
                     for n, a, b in zip(order, ps, given):
                         if not compatible(unqualified(a), unqualified(b)) and not compatible(unqualified(a), promoted(b) if _integral(b) else b):
                             self.error("PC1011", f.loc, f"argument '{n}' doesn't match prototype")
-        (outer, switch), fn = (self.fn, self.switch), _Function(returns)
+        (outer, switch), fn = (self.fn, self.switch), _Function(returns, not isinstance(ty, Function) or ty.variadic)
         self.fn, self.switch = fn, None
         self.items(f.body)
         self.jumps(fn)
@@ -1723,8 +2086,6 @@ class _Checker:
             if isinstance(value, c.IExpr):
                 e = value.value
                 v = self.expr(e)
-                if static and v.nc:
-                    self.error("PC1014", e.loc, "initializer element is not constant")
             while len(stack) > 1 and (n := self.children(stack[-1][0])) is not None and stack[-1][1] >= n:
                 stack.pop()
                 stack[-1][1] += 1
@@ -1746,12 +2107,16 @@ class _Checker:
                     if self.string_for(target, v, e) or isinstance(target, (Record, Vector)) and compatible(unqualified(target), unqualified(v.ty)):
                         break
                     if self.children(target) == 0:
+                        self.warn("PC1057", self.init_loc(item), f"excess elements in {'array' if isinstance(target, Array) else self.kind(target)} initializer")
+                        v = _BAD
                         target = UNKNOWN
                         break
                     if isinstance(target, Vector) and isinstance(unqualified(v.ty), Vector):
                         break
                     stack.append([target, 0])
                     target = self.child(target, 0)
+                if static and v.nc:
+                    self.error("PC1014", e.loc, "initializer element is not constant")
                 self.init_with(target, v, e)
             if longest >= 0:
                 longest = max(longest, stack[0][1] + 1)
@@ -1926,7 +2291,11 @@ class _Checker:
         if s is None:
             if name.startswith(("__builtin_", "__sync_", "__atomic_")) or name in ("__FUNCTION__", "__PRETTY_FUNCTION__"):
                 return self.builtin(name)
-            if self.fn is None:
+            if name in self.undeclared:
+                pass  # (GCC says it only once)
+            elif self.fn is None:
+                if len(self.names) == 1:
+                    self.undeclared.add(name)
                 self.error("PC1001", e.loc, f"'{name}' undeclared here (not in a function)")
             elif name not in self.fn.undeclared:
                 self.fn.undeclared.add(name)
@@ -1949,7 +2318,7 @@ class _Checker:
         return v
 
     def builtin(self, name: str) -> _V:
-        f = _BUILTINS.get(name.removeprefix("__builtin_")) if name.startswith("__builtin_") else None
+        f = _builtin(name[10:]) if name.startswith("__builtin_") else None
         if name in ("__FUNCTION__", "__PRETTY_FUNCTION__"):
             return _V(Array(qualified(CHAR, CONST), None, True), lv=True)
         return _V(f if f is not None else Function(UNKNOWN, None))
@@ -2010,6 +2379,9 @@ class _Checker:
         if m[2]:
             body = body[body.index("(") + 1:body.rindex(")")] if "(" in body else body
         return ty, _units(body, ty.size, bool(m[2]))
+
+    def text(self, parts: t.Iterable[str]) -> str:
+        return "".join(chr(n) for p in parts for n in self.literal(p)[1])
 
     def e_CharConst(self, e: c.CharConst) -> _V:
         ty, units = self.literal(e.text)
@@ -2088,8 +2460,11 @@ class _Checker:
         return _V(Pointer(VOID))
 
     def e_VaArg(self, e: c.VaArg) -> _V:
-        self.expr(e.arg)
+        a = self.expr(e.arg).ty
         ty = self.type_name(e.ty)
+        if _known(a) and not (isinstance(a, (Array, Pointer)) and isinstance(of := a.of if isinstance(a, Array) else a.to, Record) and of.decl is _VA_TAG):
+            self.error("PC1021", e.loc, "first argument to 'va_arg' not of type 'va_list'")
+            return _BAD
         if not is_complete(ty) and not isinstance(ty, Array):
             self.error("PC1003", e.loc, f"second argument to 'va_arg' is of incomplete type '{ty}'")
             return _BAD
@@ -2136,8 +2511,17 @@ class _Checker:
         return _V(INT, val=int(compatible(a, b)))
 
     def e_ConvertVector(self, e: c.ConvertVector) -> _V:
-        self.expr(e.arg)
-        return _V(self.type_name(e.ty), nc=True)
+        a, ty = self.value(e.arg).ty, unqualified(self.type_name(e.ty))
+        if isinstance(a, Unknown) or isinstance(ty, Unknown):
+            return _V(ty, nc=True)
+        for x, what in ((a, "first argument must be an integer or floating vector"), (ty, "second argument must be an integer or floating vector type")):
+            if not isinstance(x, Vector):
+                self.error("PC1021", e.loc, f"'__builtin_convertvector' {what}")
+                return _BAD
+        if t.cast(Vector, a).length != t.cast(Vector, ty).length:
+            self.error("PC1021", e.loc, "'__builtin_convertvector' number of elements of the first argument vector and the second argument vector type should be the same")
+            return _BAD
+        return _V(ty, nc=True)
 
     def e_Index(self, e: c.Index) -> _V:
         base, index = self.expr(e.base), self.expr(e.index)
@@ -2232,17 +2616,18 @@ class _Checker:
             if not name.startswith(("__builtin_", "__sync_", "__atomic_")):
                 before = self.externals.get(name)
                 if before is None and not self.c89 and name not in ("alloca",):
-                    if name in _BUILTINS and name.endswith("_chk"):
+                    if name.endswith("_chk") and _builtin(name) is not None:
                         pass  # (GCC says nothing)
                     elif self.c23:
                         self.error("PC1001", f.loc, f"implicit declaration of function '{name}'")
                     else:
                         self.warn("PC1051", f.loc, f"implicit declaration of function '{name}'")
-                s = before or _Sym("var", _BUILTINS[name] if name in _LIBRARY and _BUILTINS[name].returns != INT else Function(INT, None))
+                known = _builtin(name, True)
+                s = before or _Sym("var", known if known is not None and not (compatible(known, _IMPLICIT) and self.old_style_fits(known, _IMPLICIT)) else _IMPLICIT)
                 s.implicit, s.linked = before is None or before.implicit, True
                 self.externals[name] = self.names[-1][name] = s
         callee = self.value(f)
-        args = [(self.expr(a), a) for a in e.args]
+        args = [self.expr(a) for a in e.args]
         if isinstance(callee.ty, Unknown):
             return _BAD
         fn = callee.ty.to if isinstance(callee.ty, Pointer) else None
@@ -2252,12 +2637,29 @@ class _Checker:
             self.error("PC1009", e.loc, f"called object{f' {chr(39)}{name}{chr(39)}' if name else ''} is not a function or function pointer")
             return _BAD
         shown = f"function '{name}'" if name is not None else "function"
+        self.pass_arguments(e, name, fn, args)
+        r = unqualified(fn.returns)
+        if isinstance(r, Record) and r.decl.members is None:
+            self.error("PC1003", e.loc, f"calling {shown} with incomplete return type '{r}'" if name else f"invalid use of undefined type '{r}'")
+            return _BAD
+        # (GCC folds calls of builtin functions)
+        folded = name is not None and (name.startswith("__") or _builtin(name, True) is not None and not any(v.nc for v in args))
+        return _V(r, nc=not folded and not isinstance(r, Unknown))
+
+    def arguments(self, e: c.Call, name: str, f: Function) -> list[_V]:
+        """The arguments of a call, checked."""
+        args = [self.expr(a) for a in e.args]
+        self.pass_arguments(e, name, f, args)
+        return [self.rvalue(v) for v in args]
+
+    def pass_arguments(self, e: c.Call, name: str | None, fn: Function, args: list[_V]) -> None:
+        shown = f"function '{name}'" if name is not None else "function"
         if fn.params is not None:
             if len(args) < len(fn.params):
                 self.error("PC1010", e.loc, f"too few arguments to {shown}")
             elif len(args) > len(fn.params) and not fn.variadic:
-                self.error("PC1010", args[len(fn.params)][1].loc, f"too many arguments to {shown}")
-        for i, (v, a) in enumerate(args):
+                self.error("PC1010", e.args[len(fn.params)].loc, f"too many arguments to {shown}")
+        for i, (v, a) in enumerate(zip(args, e.args)):
             if fn.params is not None and i < len(fn.params):
                 p = fn.params[i]
                 if not is_complete(p):
@@ -2267,39 +2669,256 @@ class _Checker:
                 self.assign(p, v, a.loc, f"passing {of}", "", f"incompatible type for {of}")
             else:
                 self.not_void(self.rvalue(v), a.loc)
-        r = unqualified(fn.returns)
-        if isinstance(r, Record) and r.decl.members is None:
-            self.error("PC1003", e.loc, f"calling {shown} with incomplete return type '{r}'" if name else f"invalid use of undefined type '{r}'")
-            return _BAD
-        # (GCC folds calls of builtin functions)
-        folded = name is not None and (name.startswith("__") or name in _LIBRARY and not any(v.nc for v, _ in args))
-        return _V(r, nc=not folded and not isinstance(r, Unknown))
 
     def call_builtin(self, name: str, e: c.Call) -> _V | None:
-        """The builtins whose type is not that of a function."""
-        args = e.args
-        if name == "__builtin_choose_expr" and len(args) == 3:
-            k, a, b = [self.expr(x) for x in args]
-            return _BAD if k.val is None else a if k.val else b
-        if name == "__builtin_has_attribute" and args:
-            self.expr(args[0])
+        """The call of a builtin whose type is not that of a function (as in check_builtin_function_arguments of GCC)."""
+        if name.startswith(("__sync_", "__atomic_")):
+            return self.atomic(name, e)
+        if not name.startswith("__builtin_"):
+            return None
+        short = name[10:]
+        if short in ("expect", "expect_with_probability") and e.args:
+            f = _builtin(short)
+            v = self.arguments(e, name, t.cast(Function, f))[0]
+            return _V(LONG, val=v.val if _integral(v.ty) else None, nc=v.nc)
+        if short == "has_attribute" and e.args:
+            self.expr(e.args[0])
             return _V(BOOL)
-        if name == "__builtin_constant_p" and len(args) == 1:
-            v = self.expr(args[0])
-            return _V(INT, val=1 if v.val is not None else None)
-        if name in ("__builtin_expect", "__builtin_expect_with_probability") and args:
-            vs = [self.value(x) for x in args]
-            return _V(LONG, val=vs[0].val, nc=vs[0].nc)
-        if name == "__builtin_complex" and len(args) == 2:
-            v = self.value(args[0])
-            self.expr(args[1])
-            return _V(Complex(v.ty)) if isinstance(v.ty, Floating) else _BAD
-        if name.startswith("__builtin_") and _CONSTANT_BUILTINS.match(name) or name.startswith(("__sync_", "__atomic_")):
-            f = _BUILTINS.get(name[10:]) if name.startswith("__builtin_") else None
-            for x in args:
-                self.expr(x)
-            return _V(f.returns if f is not None else UNKNOWN)
-        return None
+        if short in ("shuffle", "shufflevector"):
+            return self.shuffle(short, e)
+        if short == "alloca_with_align" and len(e.args) == 2:
+            f = _builtin(short)
+            v = self.arguments(e, name, t.cast(Function, f))[1]
+            if v.val is not None and (v.val & v.val - 1 or not 8 <= v.val <= 1 << 31) or v.val is None and (v.nc or isinstance(v.ty, Floating)):
+                self.error("PC1021", e.args[1].loc, f"second argument to function '{name}' must be a constant integer power of 2 between '8' and '2147483648' bits")
+            return _V(Pointer(VOID))
+        if short == "va_start":
+            f = _builtin(short)
+            self.arguments(e, name, t.cast(Function, f))
+            if self.fn is not None and not self.fn.variadic:
+                self.error("PC1021", e.loc, "'va_start' used in function with fixed arguments")
+            elif len(e.args) < 2 and not self.c23:
+                self.error("PC1010", e.loc, "too few arguments to function 'va_start'")
+            return _V(VOID, nc=True)
+        generic = _GENERIC.get(short)
+        if generic is None:
+            return None
+        least, most, returns = generic
+        xs = [self.expr(x) for x in e.args]
+        vs = [self.rvalue(x) for x in xs]
+        if short in ("choose_expr", "complex"):
+            if len(vs) != least:
+                self.error("PC1010", e.loc, f"wrong number of arguments to '{name}'")
+                return _BAD
+        elif len(vs) < least:
+            self.error("PC1010", e.loc, f"too few arguments to function '{name}'")
+            return _V(returns)
+        elif len(vs) > most:
+            self.error("PC1010", e.args[most].loc, f"too many arguments to function '{name}'")
+            return _V(returns)
+        if short == "choose_expr":
+            k = vs[0]
+            if k.val is None:
+                if k.nc or not isinstance(k.ty, Unknown) and not _integral(k.ty):
+                    self.error("PC1021", e.args[0].loc, f"first argument to '{name}' not a constant")
+                return _BAD
+            return xs[1] if k.val else xs[2]
+        if short == "constant_p":
+            return _V(INT, val=1 if vs[0].val is not None else None)
+        if any(isinstance(v.ty, Unknown) for v in vs):
+            return _V(returns)
+        if short == "complex":
+            a, b = vs[0].ty, vs[1].ty
+            if not all(isinstance(x, Floating) and not x.name.startswith("_Decimal") for x in (a, b)):
+                self.error("PC1021", e.loc, f"'{name}' operand not of real binary floating-point type")
+                return _BAD
+            if a != b:
+                self.error("PC1021", e.loc, f"'{name}' operands of different types")
+                return _BAD
+            return _V(Complex(t.cast(Floating, a)))
+        self.generic(name, short, vs, e)
+        return _V(returns)
+
+    def generic(self, name: str, short: str, vs: list[_V], e: c.Call) -> None:
+        """Check the types of the arguments of one of _GENERIC."""
+        tys = [v.ty for v in vs]
+        to = f"in call to function '{name}'"
+
+        def wrong(i: int, what: str) -> None:
+            self.error("PC1021", e.args[i].loc, f"argument {i + 1} {to} {what}")
+
+        if "overflow" in short:
+            p = short.endswith("_p")
+            for i in range(3 if p else 2):
+                if not _integral(tys[i]):
+                    return wrong(i, "does not have integral type")
+            if p:
+                if isinstance(tys[2], Enum):
+                    return wrong(2, "has enumerated type")
+                if tys[2] == BOOL:
+                    return wrong(2, "has boolean type")
+                return
+            of = tys[2].to if isinstance(tys[2], Pointer) else VOID
+            if isinstance(of, Unknown):
+                return
+            if not _integral(of):
+                wrong(2, "does not have pointer to integral type")
+            elif isinstance(of, Enum):
+                wrong(2, "has pointer to enumerated type")
+            elif unqualified(of) == BOOL:
+                wrong(2, "has pointer to boolean type")
+            elif of.quals & (CONST | ATOMIC):
+                wrong(2, f"has pointer to '{'const' if of.quals & CONST else '_Atomic'}' type ('{tys[2]}')")
+        elif short == "clear_padding":
+            of = tys[0].to if isinstance(tys[0], Pointer) else UNKNOWN
+            if not isinstance(tys[0], Pointer):
+                wrong(0, "does not have pointer type")
+            elif not is_complete(of):
+                wrong(0, "points to incomplete type")
+            elif of.quals & (CONST | ATOMIC):
+                wrong(0, f"has pointer to '{'const' if of.quals & CONST else '_Atomic'}' type ('{tys[0]}')")
+        elif short == "assume_aligned":
+            if len(tys) == 3 and not _integral(tys[2]):
+                self.error("PC1021", e.args[2].loc, f"non-integer argument 3 {to}")
+            f = _builtin(short)
+            for i, param in enumerate(t.cast("tuple[Type, ...]", t.cast(Function, f).params)):
+                self.assign(param, vs[i], e.args[i].loc, f"passing argument {i + 1} of '{name}'", "", f"incompatible type for argument {i + 1} of '{name}'")
+        elif len(tys) == 6:
+            for i in range(5):
+                if vs[i].val is None and (vs[i].nc or not _integral(tys[i])):
+                    self.error("PC1021", e.args[i].loc, f"non-const integer argument {i + 1} {to}")
+                    return
+            if not isinstance(tys[5], Floating):
+                self.error("PC1021", e.args[5].loc, f"non-floating-point argument {to}")
+        elif short.endswith("g") and short != "iseqsig":
+            if len(tys) == 2:
+                if not _integral(tys[1]):
+                    return wrong(1, "does not have integral type")
+                k = _int_of(tys[1])
+                if isinstance(k, Integer) and (k.bits > 32 or k.bits == 32 and not k.signed):
+                    return wrong(1, "does not have 'int' type")
+            if not _integral(tys[0]):
+                wrong(0, "does not have integral type")
+            elif isinstance(tys[0], Enum):
+                wrong(0, "has enumerated type")
+            elif tys[0] == BOOL:
+                wrong(0, "has boolean type")
+            elif t.cast(Integer, tys[0]).signed != (short in ("ffsg", "clrsbg")):
+                wrong(0, f"has {'signed' if t.cast(Integer, tys[0]).signed else 'unsigned'} type")
+        elif len(tys) == 2:
+            if not any(isinstance(x, Floating) for x in tys) or not all(isinstance(x, Floating) or _integral(x) for x in tys):
+                self.error("PC1021", e.loc, f"non-floating-point arguments {to}")
+        elif not isinstance(tys[0], Floating):
+            self.error("PC1021", e.args[0].loc, f"non-floating-point argument {to}")
+
+    def shuffle(self, short: str, e: c.Call) -> _V:
+        name = f"__builtin_{short}"
+        vs = [self.value(x) for x in e.args]
+        tys = [v.ty for v in vs]
+        if short == "shuffle" and len(vs) not in (2, 3) or len(vs) < 2:
+            self.error("PC1010", e.loc, f"wrong number of arguments to '{name}'")
+            return _BAD
+        if any(isinstance(x, Unknown) for x in tys):
+            return _BAD
+
+        def wrong(what: str) -> _V:
+            self.error("PC1021", e.loc, what)
+            return _BAD
+
+        a, b = tys[0], tys[1]
+        if short == "shuffle":
+            mask = tys[-1]
+            if not isinstance(mask, Vector) or not _integral(mask.of):
+                return wrong(f"'{name}' last argument must be an integer vector")
+            if len(tys) == 2:
+                b = a
+            if not isinstance(a, Vector) or not isinstance(b, Vector):
+                return wrong(f"'{name}' arguments must be vectors")
+            if not compatible(a, b):
+                return wrong(f"'{name}' argument vectors must be of the same type")
+            if a.length != mask.length:
+                return wrong(f"'{name}' number of elements of the argument vector(s) and the mask vector should be the same")
+            if sizeof(a.of) != sizeof(mask.of):
+                return wrong(f"'{name}' argument vector(s) inner type must have the same size as inner type of the mask")
+            return _V(a)
+        if not isinstance(a, Vector) or not isinstance(b, Vector):
+            return wrong(f"'{name}' arguments must be vectors")
+        if not compatible(a.of, b.of):
+            return wrong(f"'{name}' argument vectors must have the same element type")
+        n = len(vs) - 2
+        if n & n - 1 or not n:
+            return wrong(f"'{name}' must specify a result with a power of two number of elements")
+        for v, x in zip(vs[2:], e.args[2:]):
+            if v.val is None and v.nc or v.val is not None and not -1 <= v.val < a.length + b.length:
+                self.error("PC1021", x.loc, f"invalid element index to '{name}'")
+                return _BAD
+        return _V(Vector(a.of, n))
+
+    def atomic(self, name: str, e: c.Call) -> _V:
+        """A call of one of the generic __sync_* and __atomic_* (sync_resolve_size, get_atomic_generic_size of GCC)."""
+        f = _builtin(name)
+        if f is not None:
+            self.arguments(e, name, f)
+            return _V(f.returns, nc=isinstance(f.returns, Void))
+        vs = [self.value(x) for x in e.args]
+        for v, x in zip(vs, e.args):
+            self.not_void(v, x.loc)
+        n = _ATOMICS.get(name)
+        if n is None:
+            return _BAD
+        whole = name in ("__atomic_load", "__atomic_store", "__atomic_exchange", "__atomic_compare_exchange")
+        none = whole or name in ("__atomic_store_n", "__sync_lock_release")
+        returns: Type = BOOL if "compare_exchange" in name or "bool_compare" in name else VOID if none else UNKNOWN
+        if whole and len(vs) != n:
+            self.error("PC1010", e.loc, f"incorrect number of arguments to function '{name}'")
+            return _V(returns)
+        if not vs:
+            self.error("PC1010", e.loc, f"too few arguments to function '{name}'")
+            return _V(returns)
+        ty = vs[0].ty
+        of = ty.to if isinstance(ty, Pointer) else None
+        if isinstance(ty, Unknown) or isinstance(of, Unknown):
+            return _V(returns)
+        if whole:
+            self.atomic_objects(name, vs, e)
+            return _V(returns)
+        fetch = not any(k in name for k in ("exchange", "load", "store", "bool_compare", "lock_"))
+        if of is None or not (_integral(of) or isinstance(of, Pointer)) or not is_complete(of) or fetch and unqualified(of) == BOOL or (
+                sizeof(of) not in (1, 2, 4, 8, 16) and not (isinstance(of, Integer) and "_BitInt" in of.name)):
+            self.error("PC1021", e.args[0].loc, f"operand type '{ty}' is incompatible with argument 1 of '{name}'")
+            return _V(returns)
+        if len(vs) < n:
+            self.error("PC1010", e.loc, f"too few arguments to function '{name}'")
+        elif len(vs) > n and name.startswith("__atomic_"):
+            self.error("PC1010", e.args[n].loc, f"too many arguments to function '{name}'")
+        return _V(unqualified(of) if isinstance(returns, Unknown) else returns)
+
+    def atomic_objects(self, name: str, vs: list[_V], e: c.Call) -> None:
+        def wrong(i: int, what: str) -> None:
+            self.error("PC1021", e.args[i].loc, f"argument {i + 1} of '{name}' must {what}")
+
+        first = vs[0].ty
+        if not isinstance(first, Pointer) or isinstance(first.to, Void):
+            return wrong(0, "be a non-void pointer type")
+        if not is_complete(first.to):
+            return wrong(0, "be a pointer to a complete type")
+        size = sizeof(first.to)
+        if size is None:
+            return
+        if size == 0:
+            return wrong(0, "be a pointer to a nonzero size object")
+        for i in range(1, {"__atomic_exchange": 3, "__atomic_compare_exchange": 3}.get(name, 2)):
+            ty = vs[i].ty
+            if isinstance(ty, Unknown) or isinstance(ty, Pointer) and not _known(ty.to):
+                return
+            if not isinstance(ty, Pointer):
+                return wrong(i, "be a pointer type")
+            if isinstance(ty.to, Function):
+                return wrong(i, "not be a pointer to a function")
+            other = sizeof(ty.to) if is_complete(ty.to) and not isinstance(ty.to, Void) else 0
+            if other is not None and other != size:
+                self.error("PC1021", e.args[i].loc, f"size mismatch in argument {i + 1} of '{name}'")
+                return
 
     def modifiable(self, v: _V, e: c.Expr, doing: str, wanted: str) -> bool:
         """Whether an lvalue can be changed; wanted: the operand, for the error if it is no lvalue."""
@@ -2669,6 +3288,8 @@ class _Checker:
             v = a if k.val else b
             r.val = None if v.val is None or not _integral(r.ty) else _wrap(r.ty, v.val)
             r.nc = v.nc
+            # (In C90, a comma is not in a constant expression even if it is not evaluated)
+            r.folded = v.folded or self.c89 and isinstance(e.if_false if k.val else e.if_true, c.Comma)
         else:
             r.nc = k.nc or a.nc and b.nc
         return r
@@ -2898,12 +3519,117 @@ class _Checker:
         self.assign(returns, v, s.value.loc, "returning '{1}' from a function with return type '{0}'", "returning")
 
     def s_AsmStmt(self, s: c.AsmStmt) -> None:
-        for k, section in enumerate(s.code.sections):
-            for x in section:
-                if isinstance(x, c.AsmOperand):
-                    v = self.expr(x.value)
-                    if k == 0 and not v.lv and not isinstance(v.ty, Unknown):
-                        self.error("PC1005", x.value.loc, "lvalue required in 'asm' statement")
+        sections = s.code.sections
+        outputs, inputs = [[x for x in section if isinstance(x, c.AsmOperand)] for section in (*sections[:2], (), ())[:2]]
+        names: list[str] = [x.name for x in (*outputs, *inputs) if x.name is not None]
+        names += [x.name for section in sections[3:] for x in section if isinstance(x, c.AsmLabel)]
+        for i, name in enumerate(names):
+            if name in names[:i]:
+                self.error("PC1022", self.loc_of(s), f"duplicate 'asm' operand name '{name}'")
+        if sections:
+            for name in _ASM_NAME.findall("".join(m[4] for p in s.code.template if (m := _LITERAL.match(p)) is not None).replace("%%", "")):
+                if name not in names:
+                    self.error("PC1022", self.loc_of(s), f"undefined named operand '{name}'")
+        given = [self.constraint(x) for x in outputs]
+        last = len(outputs) + len(inputs) - 1
+        for i, (x, text) in enumerate(zip(outputs, given)):
+            self.output(x, text, i == last)
+        for i, x in enumerate(inputs):
+            self.input(x, self.constraint(x), names, given, len(outputs) + i == last, i + 1 == len(inputs))
+
+    def constraint(self, x: c.AsmOperand) -> str:
+        return self.text(x.constraint)
+
+    def stripped(self, e: c.Expr) -> tuple[c.Expr, _V]:
+        """An operand of asm without the casts that change nothing in the machine, which GCC lets pass."""
+        v = self.expr(e)
+        while not v.lv and isinstance(e, c.Cast):
+            inner = e.arg
+            ty = self.types.get(id(inner))
+            if ty is None or isinstance(ty, Unknown) or sizeof(ty) != sizeof(v.ty) or isinstance(ty, Floating) != isinstance(v.ty, Floating):
+                break
+            before = len(self.reports)
+            v, e = self.expr(inner), inner
+            del self.reports[before:]
+        return e, v
+
+    def output(self, x: c.AsmOperand, text: str, last: bool) -> None:
+        """Check an output of asm (build_asm_expr, parse_output_constraint of GCC)."""
+        e, v = self.stripped(x.value)
+        loc = x.value.loc
+        if isinstance(v.ty, Unknown):
+            pass
+        elif not v.lv:
+            self.error("PC1005", loc, "lvalue required in 'asm' statement")
+        elif v.ty.quals & CONST or self.has_const(v.ty):
+            what = f"variable '{e.name}'" if isinstance(e, c.Ident) else f"member '{e.field}'" if isinstance(e, (c.Member, c.PtrMember)) else "location"
+            self.error("PC1006", loc, f"read-only {what} used as 'asm' output")
+        at = text.find("=")
+        if at < 0:
+            at = text.find("+")
+        if at < 0:
+            self.error("PC1022", x.loc, "output operand constraint lacks '='")
+            return
+        rest = _HARD_REG.sub("r", text[:at] + text[at + 1:])
+        for ch in rest:
+            if ch in "+=":
+                self.error("PC1022", x.loc, "operand constraint contains incorrectly positioned '+' or '='")
+            elif ch == "%" and last:
+                self.error("PC1022", x.loc, "'%' constraint used with last operand")
+            elif ch in "0123456789[" and "@" not in rest:
+                self.error("PC1022", x.loc, "matching constraint not valid in output operand")
+            else:
+                continue
+            return
+        if v.lv and not _ASM_REGISTER.search(rest):
+            self.in_memory(e, v, loc)
+
+    def input(self, x: c.AsmOperand, text: str, names: list[str], outputs: list[str], last: bool, last_input: bool) -> None:
+        """Check an input of asm (build_asm_expr, parse_input_constraint of GCC)."""
+        e, v = self.stripped(x.value)
+        text = _HARD_REG.sub("r", text)
+        for name in _ASM_MATCH.findall(text):
+            if name not in names:
+                self.error("PC1022", x.loc, f"undefined named operand '{name}'")
+                return
+        text = _ASM_MATCH.sub("0" if outputs else "r", text)
+        for ch in text:
+            if ch in "+=&":
+                self.error("PC1022", x.loc, f"input operand constraint contains '{ch}'")
+            elif ch == "%" and last_input:
+                self.error("PC1022", x.loc, "'%' constraint used with last operand")
+            elif not (ch.isalnum() or ch in "%<>?!*#$^-:,"):
+                self.error("PC1022", x.loc, f"invalid punctuation '{ch}' in constraint")
+            else:
+                continue
+            return
+        for n in re.findall(r"[0-9]+", text) if not re.search(r"[A-Za-z][0-9]", text) else ():
+            if int(n) >= len(outputs):
+                self.error("PC1022", x.loc, "matching constraint references invalid operand number")
+                return
+        if text.isdigit():
+            text = outputs[int(text)]
+        if not _ASM_REGISTER.search(text) and re.search("[moV]", text):
+            if v.lv:
+                self.in_memory(e, v, x.value.loc)
+        elif isinstance(self.rvalue(v).ty, Void):
+            self.error("PC1008", x.value.loc, "invalid use of void expression")
+
+    def in_memory(self, e: c.Expr, v: _V, loc: c.Loc) -> None:
+        """An operand of asm that must have an address."""
+        if v.bits is not None:
+            self.error("PC1017", loc, f"cannot take address of bit-field '{getattr(e, 'field', '')}'")
+        elif v.reg:
+            self.error("PC1017", loc, f"address of register variable '{e.name}' requested" if isinstance(e, c.Ident) else "address of register variable requested")
+
+
+#: %[name] in the template of asm, with or without a letter before the bracket
+_ASM_NAME = re.compile(r"%[A-Za-z]?\[([^\]]*)\]")
+_ASM_MATCH = re.compile(r"\[([^\]]*)\]")
+#: "{name}" in a constraint: a register by its name
+_HARD_REG = re.compile(r"\{[^}]*\}")
+#: What in a constraint can be something else than memory: all letters but those of memory and constants
+_ASM_REGISTER = re.compile(r"[^moV<>=+&%?!*#$^,EFGHsinIJKLMNOP\s-]")
 
 
 def _name(x: object) -> str:

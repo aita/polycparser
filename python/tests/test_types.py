@@ -87,7 +87,75 @@ REPORTS: list[tuple[str, list[str]]] = [
     ("void f(int x) { switch (x) { case 0:\ncase 0x100000000: ; } }", ["warning[PC1059]: duplicate case value"]),
     ("void f(long x) { switch (x) { case 1 ... 5:\ncase sizeof(int): ; } }", ["warning[PC1059]: duplicate case value"]),
     ("void f(unsigned char x) { switch (x) { case 1: case 257: ; } }", ["warning[PC1060]: case label value exceeds maximum value for type"]),
+    # Builtins
+    ("void f(char *p) { __builtin_memcpy(p, 5, 3); }",
+     ["warning[PC1052]: passing argument 2 of '__builtin_memcpy' makes pointer from integer without a cast"]),
+    ("void f(char *p) { __builtin_memcpy(p, p); }", ["error[PC1010]: too few arguments to function '__builtin_memcpy'"]),
+    ("struct s { int a; } x; double f(void) { return __builtin_sinf(x); }",
+     ["error[PC1007]: incompatible type for argument 1 of '__builtin_sinf'; have 'struct s', expected 'float'"]),
+    ("void f(char *p, const char *q) { strcpy(q, p); }",
+     ["warning[PC1051]: implicit declaration of function 'strcpy'",
+      "warning[PC1054]: passing argument 1 of 'strcpy' discards 'const' qualifier from pointer target type"]),
+    ("int f(int x) { return __builtin_isnan(x); }", ["error[PC1021]: non-floating-point argument in call to function '__builtin_isnan'"]),
+    ("int f(int x) { return __builtin_isless(x, 1); }", ["error[PC1021]: non-floating-point arguments in call to function '__builtin_isless'"]),
+    ("int f(int x) { return __builtin_isless(x); }", ["error[PC1010]: too few arguments to function '__builtin_isless'"]),
+    ("int f(int k, float x) { return __builtin_fpclassify(0, 1, 2, k, 4, x); }",
+     ["error[PC1021]: non-const integer argument 4 in call to function '__builtin_fpclassify'"]),
+    ("int f(float x) { return __builtin_add_overflow(x, 1, &x); }",
+     ["error[PC1021]: argument 1 in call to function '__builtin_add_overflow' does not have integral type"]),
+    ("int f(float x) { return __builtin_mul_overflow(1, 1, &x); }",
+     ["error[PC1021]: argument 3 in call to function '__builtin_mul_overflow' does not have pointer to integral type"]),
+    ("int f(_Bool x) { return __builtin_sub_overflow_p(1, 1, x); }",
+     ["error[PC1021]: argument 3 in call to function '__builtin_sub_overflow_p' has boolean type"]),
+    ("void *f(int n) { return __builtin_alloca_with_align(n, 24); }",
+     ["error[PC1021]: second argument to function '__builtin_alloca_with_align' must be a constant integer power of 2 between '8' and '2147483648' bits"]),
+    ("void f(int n) { __builtin_va_list ap; __builtin_va_start(ap, n); }", ["error[PC1021]: 'va_start' used in function with fixed arguments"]),
+    ("int f(int n) { return __builtin_va_arg(n, int); }", ["error[PC1021]: first argument to 'va_arg' not of type 'va_list'"]),
+    ("int f(int n) { return __builtin_choose_expr(n, 1, 2); }", ["error[PC1021]: first argument to '__builtin_choose_expr' not a constant"]),
+    ("_Complex double f(int n) { return __builtin_complex(n, 2.0); }", ["error[PC1021]: '__builtin_complex' operand not of real binary floating-point type"]),
+    ("int f(float *p) { return __sync_fetch_and_add(p, 1); }",
+     ["error[PC1021]: operand type 'float *' is incompatible with argument 1 of '__sync_fetch_and_add'"]),
+    ("int f(int *p) { return __atomic_load_n(p); }", ["error[PC1010]: too few arguments to function '__atomic_load_n'"]),
+    ("int *f(int *p) { return __atomic_load_n(p, 0); }",
+     ["warning[PC1052]: returning 'int' from a function with return type 'int *' makes pointer from integer without a cast"]),
+    ("void f(int *p, long *q) { __atomic_load(p, q, 0); }", ["error[PC1021]: size mismatch in argument 2 of '__atomic_load'"]),
+    ("typedef int v4 __attribute__((vector_size(16))); v4 f(v4 a) { return __builtin_shuffle(a, 1); }",
+     ["error[PC1021]: '__builtin_shuffle' last argument must be an integer vector"]),
+    # asm
+    ("void f(void) { __asm__(\"\" : \"=r\"(3)); }", ["error[PC1005]: lvalue required in 'asm' statement"]),
+    ("void f(const int x) { __asm__(\"\" : \"=r\"(x)); }", ["error[PC1006]: read-only variable 'x' used as 'asm' output"]),
+    ("void f(int x) { __asm__(\"\" : \"r\"(x)); }", ["error[PC1022]: output operand constraint lacks '='"]),
+    ("void f(int x) { __asm__(\"\" : \"=0\"(x)); }", ["error[PC1022]: matching constraint not valid in output operand"]),
+    ("void f(int x) { __asm__(\"\" : : \"=r\"(x)); }", ["error[PC1022]: input operand constraint contains '='"]),
+    ("void f(int x) { __asm__(\"\" : \"=r\"(x) : \"1\"(x)); }", ["error[PC1022]: matching constraint references invalid operand number"]),
+    ("void f(int x) { __asm__(\"%[y]\" : : [x]\"r\"(x)); }", ["error[PC1022]: undefined named operand 'y'"]),
+    ("void f(int x) { __asm__(\"\" : [x]\"=r\"(x) : [x]\"r\"(x)); }", ["error[PC1022]: duplicate 'asm' operand name 'x'"]),
+    ("void f(int x) { __asm__(\"\" : : \"r\"((void)x)); }", ["error[PC1008]: invalid use of void expression"]),
+    ("void f(struct { int b : 3; } *p) { __asm__(\"\" : \"=m\"(p->b)); }", ["error[PC1017]: cannot take address of bit-field 'b'"]),
+    # Attributes
+    ("int x __attribute__((aligned(3)));", ["error[PC1023]: requested alignment '3' is not a positive power of 2"]),
+    ("int n; int x __attribute__((aligned(n)));", ["error[PC1023]: requested alignment is not an integer constant"]),
+    ("_Alignas(3) int x;", ["error[PC1015]: requested alignment '3' is not a positive power of 2"]),
+    ("int x __attribute__((vector_size(6)));", ["error[PC1023]: vector size not an integral multiple of component size"]),
+    ("struct s { int a; } x __attribute__((vector_size(8)));", ["error[PC1023]: invalid vector type for attribute 'vector_size'"]),
+    ("void f(void) __attribute__((noreturn(1)));", ["error[PC1023]: wrong number of arguments specified for 'noreturn' attribute"]),
+    ("void f(void) __attribute__((constructor(70000)));", ["error[PC1023]: constructor priorities must be integers from 0 to 65535 inclusive"]),
+    ("int x __attribute__((section(1)));", ["error[PC1023]: section attribute argument not a string constant"]),
+    ("int x __attribute__((visibility(\"none\")));",
+     ["error[PC1023]: attribute 'visibility' argument must be one of 'default', 'hidden', 'protected', or 'internal'"]),
+    ("void f(int *) __attribute__((access(readonly, 1)));",
+     ["error[PC1023]: attribute 'access' invalid mode 'readonly'; expected one of 'read_only', 'read_write', 'write_only', or 'none'"]),
+    ("void f(int, const char *) __attribute__((format(printf, 1, 0)));",
+     ["error[PC1023]: 'format' attribute argument 2 value '1' refers to parameter type 'int'"]),
+    ("int f(void) { int x __attribute__((cleanup(g))) = 1; return x; }", ["error[PC1023]: cleanup argument not a function"]),
+    ("enum __attribute__((mode(QI))) e { A = 300 };", ["error[PC1023]: specified mode too small for enumerated values"]),
+    ("void f(int x) __attribute__((nonnull(1)));", ["warning[PC1061]: 'nonnull' attribute argument value '1' refers to parameter type 'int'"]),
+    ("void *f(int x) __attribute__((alloc_size(2)));",
+     ["warning[PC1061]: 'alloc_size' attribute argument value '2' exceeds the number of function parameters 1"]),
+    ("int x[1] __attribute__((aligned(n))), y __attribute__((aligned(n)));", ["error[PC1001]: 'n' undeclared here (not in a function)"]),
+    ("struct {} x[] = { f() };", ["warning[PC1051]: implicit declaration of function 'f'", "warning[PC1057]: excess elements in struct initializer"]),
 ]
+
 
 # Nothing is reported for these
 GOOD = [
@@ -117,9 +185,24 @@ GOOD = [
     "extern inline __attribute__((gnu_inline)) int f(void) { return 1; } int f(void) { return 2; }",
     "void f(unsigned x, signed char y) { switch (x) { case -1: case 0xfffffffe: ; } switch (y) { case -128 ... -1: case 0 ... 127: ; } }",
     "int f(union { int a; }); int f(int a);",
-    "typedef int v[4] __attribute__((aligned(16))); typedef v w; w x; struct { char c; w a[2]; } y; int a[sizeof y == 48 ? 1 : -1];"
-    " int b[_Alignof(w) == 16 && _Alignof(w[2]) == 16 ? 1 : -1];",
+    ("typedef int v[4] __attribute__((aligned(16))); typedef v w; w x; struct { char c; w a[2]; } y; int a[sizeof y == 48 ? 1 : -1];"
+     " int b[_Alignof(w) == 16 && _Alignof(w[2]) == 16 ? 1 : -1];"),
     "int x; __typeof__(x) *p = &x; __auto_type q = &x; void f(void) { p = q; }",
+    ("void f(int n, ...) { __builtin_va_list a, b; __builtin_va_start(a, n); __builtin_va_copy(b, a); __builtin_va_end(a); __builtin_va_end(b); }"
+     " void g(__builtin_va_list a) { (void)__builtin_va_arg(a, int); __builtin_vprintf(\" \", a); }"),
+    ("int f(double d, float g, int i, unsigned long *p) { return __builtin_isnan(g) + __builtin_isless(d, i) + __builtin_add_overflow(i, 1L, p)"
+     " + __builtin_fpclassify(0, 1, 2, 3, 4, d) + __builtin_sadd_overflow(i, i, &i) + __builtin_memcmp(p, &d, 8) + __builtin_printf(\"%d\", i); }"),
+    ("int x; void *f(int **p, void *q) { x = __sync_fetch_and_add(&x, 1) + __atomic_fetch_or(&x, 1, 5); __atomic_store_n(p, 0, 0); __sync_synchronize();"
+     " int *r = __atomic_load_n(p, 0); __atomic_load(p, &r, 0); return __sync_val_compare_and_swap(&q, 0, r); }"),
+    ("typedef int v4 __attribute__((vector_size(16))); typedef float f4 __attribute__((vector_size(16)));"
+     " v4 f(v4 a, f4 b) { b = __builtin_shuffle(b, a); a = __builtin_shufflevector(a, a, 0, 5, 2, -1); return a + __builtin_convertvector(b, v4); }"),
+    "void f(int x, long y, char *p) { __asm__(\"%[a] %w1 %%[b]\" : [a]\"=&r\"(x), \"+m,r\"(*p) : \"%[a],0\"(y), \"ri,m\"(3), \"m\"(*p) : \"cc\", \"memory\"); }",
+    "void f(int x) { __asm__(\"\" : \"=r\"((unsigned)x) : \"0\"(x)); __asm__ goto(\"%l[out]\" : : \"i\"(1) : : out); out: ; }",
+    ("void *g(void *, char *, unsigned long) __attribute__((nonnull(1, 2), alloc_size(3), returns_nonnull, access(read_only, 2, 3), malloc));"
+     " void f(const char *, ...) __attribute__((format(printf, 1, 2), nonnull)); extern int x __attribute__((aligned, section(\".x\"), visibility(\"hidden\")));"),
+    "void done(int *); void f(void) { int x __attribute__((cleanup(done), aligned(1 << 4), unused)) = 1; (void)x; }",
+    "void (*f)(char *, int (*)(int)) __attribute__((nonnull(1, 2))); typedef void *g(int) __attribute__((alloc_size(1))); struct s { int x __attribute__((aligned(8))); };",
+    "enum { A = 200 } __attribute__((mode(QI))) x; __attribute__((nonnull(2))) void h(int, int *), k(int, int *);",
 ]
 
 
@@ -128,8 +211,8 @@ def check(source: str, std: str = "gnu17") -> tuple[c.TranslationUnit, types.Typ
     return unit, types.check(unit)
 
 
-def gcc_lines(gcc: str, source: str) -> set[int]:
-    r = subprocess.run([gcc, "-fsyntax-only", "-std=gnu17", "-x", "c", "-"], input=source, capture_output=True, encoding="utf-8")
+def gcc_lines(gcc: str, source: str, *options: str) -> set[int]:
+    r = subprocess.run([gcc, *options, "-std=gnu17", "-x", "c", "-"], input=source, capture_output=True, encoding="utf-8")
     return {int(m) for m in re.findall(r"^<stdin>:(\d+):\d+: (?:error|warning): ", r.stderr, re.M)}
 
 
@@ -213,6 +296,10 @@ def main() -> None:
     assert [r.message for r in check(constant + " void g(void) { v.x = 1; }", "gnu23")[1].reports] == ["assignment of read-only member 'x'"]
     assert [r.severity for r in check(call, "gnu89")[1].reports] == [] and [r.severity for r in check(call, "gnu23")[1].reports] == ["error"]
 
+    # A comma that is not evaluated: only since C99 does it leave a constant expression, here a null pointer constant
+    comma = "int *a; long *c; void f(void) { c = 1 ? a : (void *)(1 ? 0L : (0, 0L)); }"
+    assert [r.code for r in check(comma)[1].reports] == ["PC1053"] and check(comma, "gnu89")[1].reports == []
+
     # Sources made to take long, or much memory
     n = 3000
     for src in (
@@ -231,10 +318,11 @@ def main() -> None:
 
     if gcc := os.environ.get("POLYCPARSER_GCC"):
         for snippet, _ in REPORTS:
-            if not gcc_lines(gcc, snippet):
+            # (Some reports are only of a compilation: that of va_start)
+            if not gcc_lines(gcc, snippet, "-S", "-o", "-"):
                 print(f"GCC accepts {snippet!r}")
         for snippet in GOOD:
-            if gcc_lines(gcc, snippet):
+            if gcc_lines(gcc, snippet, "-fsyntax-only"):
                 print(f"GCC reports {snippet!r}")
     print("test_types: ok")
 

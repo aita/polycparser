@@ -417,6 +417,9 @@ in system headers. The levels are those of GCC 13: what it accepts with a warnin
 | PC1018 | `not-an-integer` | `switch` on something else than an integer |
 | PC1019 | `jump-into-scope` | a `goto` or a `switch` into the scope of something with a variably modified type |
 | PC1020 | `function-redefinition` | two definitions of a function of which one is `inline` (but for the `extern inline` of gnu89 and `gnu_inline`); the others are PC0706 |
+| PC1021 | `invalid-builtin-argument` | an argument that a built-in function of GCC without a fixed type does not take: `__builtin_isnan(1)`, `__atomic_load_n` of a `float *`, a `va_start` in a function without `...` |
+| PC1022 | `invalid-asm-operand` | a constraint of `asm` that does not fit its operand (an output without `=`, an input that matches no output), a name of an operand that there is not, or twice |
+| PC1023 | `invalid-attribute-argument` | an argument that an attribute of GCC does not take, or too few or too many: `aligned(3)`, `section(1)`, a `vector_size` that is no multiple of the element |
 | PC1051 | `implicit-function-declaration` | a call of a function that is not declared (in C89 this is fine, in C23 it is PC1001) |
 | PC1052 | `int-conversion` | a pointer from an integer, or the reverse, without a cast |
 | PC1053 | `incompatible-pointer-types` | a pointer from one to another type |
@@ -427,6 +430,7 @@ in system headers. The levels are those of GCC 13: what it accepts with a warnin
 | PC1058 | `static-assertion-failed` | a static assertion that fails, whose value depends on types |
 | PC1059 | `duplicate-case-value` | two labels of a `switch` for the same value, once converted to the type of the `switch` |
 | PC1060 | `case-outside-range` | a `case` with a value that what `switch` is on cannot have |
+| PC1061 | `ignored-attribute` | an attribute that GCC ignores for its argument: `nonnull(1)` where the first parameter is no pointer |
 
 [`python/tests/test_types.py`](python/tests/test_types.py) has an example of each. (The GNU extension that takes some constants for
 integer constant expressions is followed more loosely than GCC does: `const int k = 3; ... case k:` is accepted.)
@@ -434,8 +438,13 @@ integer constant expressions is followed more loosely than GCC does: `const int 
 ## Not checked
 
 `_Alignas` on a tag declaration in C90/C99 (pedantic, reserved spelling), the
-empty-declaration pedwarns about tags with storage classes or qualifiers. Of what needs types: the arguments of GCC's
-built-in functions, the operands of `asm`, the arguments of attributes, and GCC's pedantic warnings about types.
+empty-declaration pedwarns about tags with storage classes or qualifiers. Of what needs types: GCC's pedantic warnings about types,
+and
+
+- of built-in functions: those of a single processor (`__builtin_ia32_...`), `<tgmath.h>`'s `__builtin_tgmath`, the forms with a
+  size at the end (`__atomic_load_4`), and what GCC finds only when it generates code (that `__builtin_return_address` has a constant);
+- of `asm`: whether a register or constant can hold the operand, the names of registers, and `asm` outside of functions;
+- of attributes: those of a single processor, those in brackets (`[[gnu::aligned(3)]]`), and whether an attribute can be where it is.
 
 ## What carries over to C++
 
