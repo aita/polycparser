@@ -1,5 +1,4 @@
-include README.md SEMANTICS.md generate.py
-recursive-include grammar *.polypact
+include README.md
 include src/polycparser/c.py src/polycparser/c_pp.py src/polycparser/_polypact_c.pyx src/polycparser/_polypact_c_pp.pyx
 include src/polycparser/preprocessor.pxd
 exclude src/polycparser/_polypact_c.c src/polycparser/_polypact_c_pp.c

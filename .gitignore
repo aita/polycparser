@@ -1,10 +1,10 @@
-src/polycparser/c.py
-src/polycparser/c_pp.py
+python/src/polycparser/c.py
+python/src/polycparser/c_pp.py
 build/
 *.egg-info/
-src/polycparser/_polypact_*.pyx
-src/polycparser/_polypact_*.c
-src/polycparser/*.so
-src/polycparser/*.pyd
+python/src/polycparser/_polypact_*.pyx
+python/src/polycparser/_polypact_*.c
+python/src/polycparser/*.so
+python/src/polycparser/*.pyd
 dist/
 __pycache__/

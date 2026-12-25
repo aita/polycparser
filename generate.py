@@ -1,6 +1,6 @@
-"""Generate the parsers of polycparser (src/polycparser/c.py and c_pp.py) from the grammars in grammar/
+"""Generate the parsers of polycparser (python/src/polycparser/c.py and c_pp.py) from the grammars in grammar/
 with polypact, and the source of their optional extension modules (_polypact_c.pyx and
-_polypact_c_pp.pyx, built by setup.py with Cython).
+_polypact_c_pp.pyx, built by python/setup.py with Cython).
 
     python3 generate.py [OUTPUT_DIR]
 
@@ -49,4 +49,4 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--install-polypact"]:
         install_polypact()
     else:
-        generate(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "src", "polycparser"))
+        generate(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "python", "src", "polycparser"))

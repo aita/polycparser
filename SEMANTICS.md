@@ -5,9 +5,9 @@ them. The checks are written in Pact in the grammar itself: `check_unit`, the `#
 `translation_unit` (in `grammar/c_checks.polypact`, which `grammar/c.polypact` imports), so every parser generated from it (Python,
 Go, Rust, C, ...) has them, as `check_translation_unit` (`CheckTranslationUnit`, ...), and its
 strict parse functions reject what they report as errors. polycparser runs them after parsing;
-`src/polycparser/semantics.py` only places their reports in the source files (through the
+`python/src/polycparser/semantics.py` only places their reports in the source files (through the
 linemarkers) and drops the pedantic ones located in system headers. The acceptance tests are
-[`tests/test_semantics.py`](tests/test_semantics.py), whose snippets were all run through GCC 13.
+[`python/tests/test_semantics.py`](python/tests/test_semantics.py), whose snippets were all run through GCC 13.
 
 ## Diagnostics, codes and levels
 
@@ -391,7 +391,7 @@ Corner cases found against GCC:
 
 ## 10 Types
 
-These need the types of expressions, so they are not in the grammar but in `src/polycparser/types.py`, and run only when asked
+These need the types of expressions, so they are not in the grammar but in `python/src/polycparser/types.py`, and run only when asked
 for (`types=True`, `--types`). They do not repeat what the checks above report on the same line, and their warnings are not reported
 in system headers. The levels are those of GCC 13: what it accepts with a warning that is on by default is a warning here.
 
@@ -424,7 +424,7 @@ in system headers. The levels are those of GCC 13: what it accepts with a warnin
 | PC1057 | `excess-initializers` | more initializers than members or elements |
 | PC1058 | `static-assertion-failed` | a static assertion that fails, whose value depends on types |
 
-[`tests/test_types.py`](tests/test_types.py) has an example of each. (The GNU extension that takes some constants for
+[`python/tests/test_types.py`](python/tests/test_types.py) has an example of each. (The GNU extension that takes some constants for
 integer constant expressions is followed more loosely than GCC does: `const int k = 3; ... case k:` is accepted.)
 
 ## Not checked
