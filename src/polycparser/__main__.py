@@ -128,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
             status = 1
             continue
         except OSError as e:
-            _print(f"{path}: {e.strerror or e}")
+            _print(f"{path}: {'No such file or directory' if isinstance(e, FileNotFoundError) else e.strerror or e}")
             status = 1
             continue
         if not args.check:

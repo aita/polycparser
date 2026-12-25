@@ -759,7 +759,9 @@ class Preprocessor:
                 try:
                     text = self._read(path, path)
                 except (OSError, ValueError) as e:
-                    why = getattr(e, "strerror", None) or "No such file or directory"
+                    # (Windows has other words for it)
+                    why = None if isinstance(e, FileNotFoundError) else getattr(e, "strerror", None)
+                    why = why or "No such file or directory"
                     raise PreprocessError([Diagnostic("error", f"{path}: {why}", path, 0, 0)]) from None
             self.base_file = path
             main = self._file(path, text)

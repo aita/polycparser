@@ -377,6 +377,7 @@ assert isinstance(Diagnostic("error", "m", "f", 1, 2), Diagnostic)
 # ---------- The cache of lexed files
 
 with tempfile.TemporaryDirectory() as d:
+    d = os.path.realpath(d)
     h = os.path.join(d, "h.h")
     with open(h, "w") as fh:
         fh.write("#define V 1\nint v = V;\n")
