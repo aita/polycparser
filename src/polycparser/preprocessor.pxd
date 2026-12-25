@@ -3,6 +3,8 @@
 
 cimport cython
 
+ctypedef long long longlong  # presumed lines: up to 2**32
+
 cdef bint _COMPILED
 cdef int IDENT, NUMBER, CHAR, STRING, PUNCT, OTHER, EOF, PLACEMARKER, LINE, BYTES
 
@@ -11,7 +13,7 @@ cdef class _File:
     cdef public str path, name, dir, text, guard
     cdef public list tokens, cuts
     cdef public bint system
-    cdef public Py_ssize_t line_delta
+    cdef public long long line_delta
     cdef public set cxx_comments
 
 
@@ -80,7 +82,8 @@ cdef class Preprocessor:
     cdef public list diags, sources, includes, out, origins
     cdef public set included, once, cxx_reported, entered, poisoned
     cdef public Py_ssize_t cache_tokens, cached_tokens, max_tokens, max_text, max_files, max_source, max_embed, max_diags, max_line
-    cdef public Py_ssize_t n_tokens, n_text, n_files, n_source, n_embed, nesting, counter, cur_line, out_col
+    cdef public Py_ssize_t n_tokens, n_text, n_files, n_source, n_embed, nesting, counter, out_col
+    cdef public long long cur_line
     cdef public _File cur_file
     cdef public Token prev
 
@@ -90,7 +93,7 @@ cdef class Preprocessor:
     cpdef _loop(self)
     @cython.locals(f=_File)
     cpdef bint _cxx_comment(self, _Reader r, Token tok) except -1
-    @cython.locals(f=_File, prev=Token, line=Py_ssize_t, start=Py_ssize_t, k=Py_ssize_t, nl=Py_ssize_t, text=str)
+    @cython.locals(f=_File, prev=Token, line=longlong, start=longlong, k=longlong, nl=Py_ssize_t, text=str)
     cpdef _emit(self, Token tok)
     cpdef _end_line(self, Py_ssize_t more)
     cpdef bint _would_paste(self, Token a, Token b) except -1

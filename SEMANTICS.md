@@ -51,9 +51,9 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 
 * **Depth.** The checks recurse as deep as the AST nests. Lists (declarations, statements,
   initializers, parameters) take no depth: a function that ends in a call of itself is a loop in
-  every target. polycparser raises Python's recursion limit for them: from Python
-  3.11 on, where calls between Python functions take no C stack, so far that only memory bounds it
-  (declarators and blocks nested 300000 deep take 1 GB); on 3.10, to 200000 frames. In the other
+  every target. polycparser raises Python's recursion limit for them: calls between
+  Python functions take no C stack, so it goes so far that only memory bounds it
+  (declarators and blocks nested 300000 deep take 1 GB). In the other
   targets they run on the calling thread's stack: Go's grows as needed; with an 8 MB stack,
   generated C handles blocks nested about 15000 deep, Rust 10000 and C++ 3500, and Java and TypeScript
   about 1000 and 800 with their default stacks, so a host that takes untrusted input there should parse on a

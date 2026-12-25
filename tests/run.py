@@ -17,7 +17,7 @@ def run(test: str, plain: bool) -> tuple[str, bool, str]:
     if plain:
         env["POLYPACT_NO_SPEEDUPS"] = "1"
     r = subprocess.run([sys.executable, test], env=env, capture_output=True, encoding="utf-8", errors="replace")
-    return f"{os.path.basename(test)} ({'plain' if plain else 'extensions'})", r.returncode == 0, r.stdout + r.stderr
+    return f"{os.path.basename(test)} ({'plain' if plain else 'extensions'})", r.returncode == 0, f"{r.stdout}{r.stderr}(exit status {r.returncode})"
 
 
 def main() -> int:

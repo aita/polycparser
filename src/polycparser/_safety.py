@@ -198,9 +198,9 @@ _wanted: list[int] = []  # the limits of the blocks running now, in all threads
 _original = 0
 
 
-# For functions that recurse as deep as the AST. From Python 3.11 on, calls between Python functions take
+# For functions that recurse as deep as the AST. (Since Python 3.11) calls between Python functions take
 # no C stack, so the limit only bounds memory (about 1 KB per frame), as the AST does
-AST_DEPTH: t.Final = 10_000_000 if sys.version_info >= (3, 11) else 200_000
+AST_DEPTH: t.Final = 10_000_000
 
 
 @contextlib.contextmanager
