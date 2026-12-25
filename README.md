@@ -58,6 +58,36 @@ python -m polycparser --check --compiler cc *.c                     # only error
 python -m polycparser --check --types --compiler cc *.c             # with the types of expressions
 ```
 
+## The AST
+
+A node is a frozen dataclass of `polycparser.c`, and all its fields have names. The kinds of expressions, statements,
+declarations, ... have a base class each, such as `c.Expr` and `c.Stmt`, and those without fields, such as the operators, are
+enumerations. Lists are read-only sequences, and what may be left out is `None`. So `match` and `isinstance` work as usual:
+
+```python
+import polycparser
+from polycparser import c
+
+def show(e: c.Expr) -> str:
+    match e:
+        case c.Binary(op, left, right):  # or c.Binary(op=c.BinOp.Add, left=x), to look at some fields only
+            return f"({show(left)} {op.name} {show(right)})"
+        case c.Ident(name):
+            return name
+        case c.IntConst(text):
+            return text
+        case _:
+            return "..."
+
+unit = polycparser.parse("int f(int n) { return n * 2 + 1; }", preprocess=False)
+function = unit.decls[0].function
+print(show(function.body[0].stmt.value))   # ((n Mul 2) Add 1)
+print(function.body[0].stmt.loc)           # 1:16-1:33
+```
+
+The first part of [grammar/c.polypact](grammar/c.polypact) defines all nodes. The tree is as the source is written: `int *a[3]` has the
+declarator `*a[3]`, constants keep their spelling, and parentheses in declarators are there. [Types](#types) are asked for apart.
+
 ## Syntax errors
 
 `parse` and `parse_file` raise `CSyntaxError` at the first syntax error, with `message`, `file`, `line`, `col` and
@@ -216,9 +246,9 @@ from polycparser import types
 
 info = polycparser.TypeInfo()
 unit = polycparser.parse("struct s { char c; int n[4]; } x; int *p = &x.n[1];", preprocess=False, types=info)
-init = unit.decls[1]._0.inits[0].init._0
+init = unit.decls[1].decl.inits[0].init.value
 print(info.type_of(init))                      # int *
-record = info.type_of(init._1._0._0)           # of x: a types.Record
+record = info.type_of(init.arg.base.base)      # of x: a types.Record
 print(types.sizeof(record))                    # 20
 print([(m.name, m.offset, str(m.type)) for m in record.decl.members])   # [('c', 0, 'char'), ('n', 4, 'int[4]')]
 ```

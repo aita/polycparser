@@ -134,9 +134,9 @@ def main() -> None:
     source = DECLS + "void test(void) {\n" + "".join(f"  {e};\n" for e, _ in TYPES) + "}\n"
     unit, info = check(source)
     failures += [str(r) for r in info.reports]
-    [body] = [d._0.body for d in unit.decls if isinstance(d, c.FuncDef)]
+    [body] = [d.function.body for d in unit.decls if isinstance(d, c.FuncDef)]
     for (e, want), s in zip(TYPES, body):
-        got = str(info.type_of(t.cast(t.Any, s)._0._0))
+        got = str(info.type_of(t.cast(t.Any, s).stmt.expr))
         if got != want:
             failures.append(f"{e}: {got}, not {want}")
     for snippet, want_reports in REPORTS:
@@ -184,11 +184,11 @@ def main() -> None:
     info = polycparser.TypeInfo()
     unit = polycparser.parse("struct s { char c; int i : 3; int j : 30; long l; } x; long y = 1 + 2L;", preprocess=False, types=info)
     assert info.unit is unit and info.reports == []
-    init = t.cast(t.Any, unit.decls[1])._0.inits[0].init._0
-    assert info.type_of(init) == types.LONG and str(info.type_of(init._1)) == "int"
+    init = t.cast(t.Any, unit.decls[1]).decl.inits[0].init.value
+    assert info.type_of(init) == types.LONG and str(info.type_of(init.left)) == "int"
     assert isinstance(info.type_of(c.IntConst("1")), types.Unknown)
     unit, info = check("struct s { char c; int i : 3; int j : 30; long l; } x; void f(void) { x; }")
-    ty = info.type_of(t.cast(t.Any, unit.decls[1])._0.body[0]._0._0)
+    ty = info.type_of(t.cast(t.Any, unit.decls[1]).function.body[0].stmt.expr)
     assert isinstance(ty, types.Record) and types.sizeof(ty) == 16 and types.alignof(ty) == 8
     assert [(m.name, m.offset, m.bit_offset, m.bits) for m in ty.decl.members or ()] == [("c", 0, 0, None), ("i", 1, 0, 3), ("j", 4, 0, 30), ("l", 8, 0, None)]
 

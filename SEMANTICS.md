@@ -46,8 +46,8 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 * **Generated API.** `polycparser.c.DIAGNOSTICS` lists the codes and names,
   `c.diagnostic_info(d)` gives a report's, and `c.Levels` sets levels per diagnostic
   (`Levels.set("PC0901", Level.ERROR)`); `polycparser.semantics.levels(werror, disable)` builds it
-  from the options above. The reports carry the diagnostic's fields (`DuplicateCase(1)`,
-  `TagRedefined("struct", "s")`), so other messages can be made from them.
+  from the options above. The reports carry the diagnostic's fields (`DuplicateCase { value: int }`,
+  `TagRedefined { kind: "struct", tag: "s" }`), so other messages can be made from them.
 
 * **Depth.** The checks recurse as deep as the AST nests. Lists (declarations, statements,
   initializers, parameters) take no depth: a function that ends in a call of itself is a loop in
@@ -64,23 +64,23 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 | Code | Name | Constructor | Level | Message (example) |
 |---|---|---|---|---|
 | PC0101 | `multiple-storage-classes` | `MultipleStorageClasses` | error | `multiple storage classes in declaration specifiers` |
-| PC0102 | `duplicate-storage-class` | `DuplicateStorageClass(string)` | error | `duplicate 'static'` |
+| PC0102 | `duplicate-storage-class` | `DuplicateStorageClass { storage: string }` | error | `duplicate 'static'` |
 | PC0103 | `duplicate-thread-local` | `DuplicateThreadLocal` | error | `duplicate '_Thread_local' or '__thread'` |
-| PC0104 | `storage-class-used-with` | `StorageClassUsedWith(string, string)` | error | `'_Thread_local' used with 'auto'` |
-| PC0105 | `thread-before` | `ThreadBefore(string)` | error | `'__thread' before 'static'` |
-| PC0106 | `file-scope-auto` | `FileScopeAuto(string)` | error | `file-scope declaration of 'x' specifies 'auto'` |
-| PC0107 | `pedantic-file-scope-register` | `PedanticFileScopeRegister(string)` | error (ISO only) | `file-scope declaration of 'x' specifies 'register'` |
-| PC0108 | `register-name-missing` | `RegisterNameMissing(string)` | error | `register name not specified for 'x'` |
-| PC0109 | `parameter-storage-class` | `ParameterStorageClass(Option<string>)` | error | `storage class specified for parameter 'x'` |
-| PC0110 | `function-storage-class` | `FunctionStorageClass(string)` | error | `invalid storage class for function 'f'` |
-| PC0111 | `pedantic-auto-function` | `PedanticAutoFunction(string)` | error (ISO only) | `invalid storage class for function 'f'` |
-| PC0112 | `definition-storage-class` | `DefinitionStorageClass(string)` | error | `function definition declared 'typedef'` |
+| PC0104 | `storage-class-used-with` | `StorageClassUsedWith { storage: string, other: string }` | error | `'_Thread_local' used with 'auto'` |
+| PC0105 | `thread-before` | `ThreadBefore { storage: string }` | error | `'__thread' before 'static'` |
+| PC0106 | `file-scope-auto` | `FileScopeAuto { name: string }` | error | `file-scope declaration of 'x' specifies 'auto'` |
+| PC0107 | `pedantic-file-scope-register` | `PedanticFileScopeRegister { name: string }` | error (ISO only) | `file-scope declaration of 'x' specifies 'register'` |
+| PC0108 | `register-name-missing` | `RegisterNameMissing { name: string }` | error | `register name not specified for 'x'` |
+| PC0109 | `parameter-storage-class` | `ParameterStorageClass { name: Option<string> }` | error | `storage class specified for parameter 'x'` |
+| PC0110 | `function-storage-class` | `FunctionStorageClass { name: string }` | error | `invalid storage class for function 'f'` |
+| PC0111 | `pedantic-auto-function` | `PedanticAutoFunction { name: string }` | error (ISO only) | `invalid storage class for function 'f'` |
+| PC0112 | `definition-storage-class` | `DefinitionStorageClass { storage: string }` | error | `function definition declared 'typedef'` |
 | PC0113 | `pedantic-auto-definition` | `PedanticAutoDefinition` | error (ISO only) | `function definition declared 'auto'` |
-| PC0114 | `nested-function-extern` | `NestedFunctionExtern(string)` | error | `nested function 'h' declared 'extern'` |
-| PC0115 | `block-scope-thread-local` | `BlockScopeThreadLocal(string, string)` | error | `function-scope 'x' implicitly auto and declared '_Thread_local'` |
-| PC0116 | `extern-initialized` | `ExternInitialized(string)` | error | `'x' has both 'extern' and initializer` |
-| PC0117 | `static-in-for-loop` | `StaticInForLoop(string)` | error | `declaration of static variable 'i' in 'for' loop initial declaration` |
-| PC0118 | `extern-in-for-loop` | `ExternInForLoop(string)` | error | `declaration of 'extern' variable 'i' in 'for' loop initial declaration` |
+| PC0114 | `nested-function-extern` | `NestedFunctionExtern { name: string }` | error | `nested function 'h' declared 'extern'` |
+| PC0115 | `block-scope-thread-local` | `BlockScopeThreadLocal { name: string, storage: string }` | error | `function-scope 'x' implicitly auto and declared '_Thread_local'` |
+| PC0116 | `extern-initialized` | `ExternInitialized { name: string }` | error | `'x' has both 'extern' and initializer` |
+| PC0117 | `static-in-for-loop` | `StaticInForLoop { name: string }` | error | `declaration of static variable 'i' in 'for' loop initial declaration` |
+| PC0118 | `extern-in-for-loop` | `ExternInForLoop { name: string }` | error | `declaration of 'extern' variable 'i' in 'for' loop initial declaration` |
 | PC0119 | `constexpr-not-initialized` | `ConstexprNotInitialized` | error | `'constexpr' requires an initialized data declaration` |
 | PC0201 | `pedantic-inline` | `PedanticInline{ what: string, name: string }` | error (ISO only) | `variable 'x' declared 'inline'` |
 | PC0202 | `pedantic-noreturn` | `PedanticNoreturn{ what: string, name: string }` | error (ISO only) | `variable 'x' declared '_Noreturn'` |
@@ -90,79 +90,79 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 | PC0206 | `alignment-specified` | `AlignmentSpecified{ what: string, name: Option<string> }` | error | `alignment specified for function 'f'` |
 | PC0301 | `two-or-more-data-types` | `TwoOrMoreDataTypes` | error | `two or more data types in declaration specifiers` |
 | PC0302 | `long-long-long` | `LongLongLong` | error | `'long long long' is too long for GCC` |
-| PC0303 | `both-specifiers` | `BothSpecifiers(string, string)` | error | `both 'long' and 'short' in declaration specifiers` |
-| PC0304 | `duplicate-specifier` | `DuplicateSpecifier(string)` | error | `duplicate 'short'` |
+| PC0303 | `both-specifiers` | `BothSpecifiers { first: string, second: string }` | error | `both 'long' and 'short' in declaration specifiers` |
+| PC0304 | `duplicate-specifier` | `DuplicateSpecifier { specifier: string }` | error | `duplicate 'short'` |
 | PC0305 | `imaginary-unsupported` | `ImaginaryUnsupported` | error | `imaginary types are not supported` |
 | PC0306 | `pedantic-long-long` | `PedanticLongLong` | error (ISO only) | `ISO C90 does not support 'long long'` |
 | PC0307 | `pedantic-plain-complex` | `PedanticPlainComplex` | error (ISO only) | `ISO C does not support plain 'complex' meaning 'double complex'` |
 | PC0308 | `pedantic-complex-integer` | `PedanticComplexInteger` | error (ISO only) | `ISO C does not support complex integer types` |
-| PC0309 | `pedantic-duplicate-qualifier` | `PedanticDuplicateQualifier(string)` | error (ISO only) | `duplicate 'const' declaration specifier` |
+| PC0309 | `pedantic-duplicate-qualifier` | `PedanticDuplicateQualifier { qualifier: string }` | error (ISO only) | `duplicate 'const' declaration specifier` |
 | PC0310 | `invalid-restrict` | `InvalidRestrict` | error | `invalid use of 'restrict'` |
 | PC0311 | `void-not-only-parameter` | `VoidNotOnlyParameter` | error | `'void' must be the only parameter` |
 | PC0312 | `qualified-void-parameter` | `QualifiedVoidParameter` | error | `'void' as only parameter may not be qualified` |
-| PC0401 | `array-of-functions` | `ArrayOfFunctions(string)` | error | `declaration of 'h' as array of functions` |
-| PC0402 | `array-of-voids` | `ArrayOfVoids(string)` | error | `declaration of 'a' as array of voids` |
-| PC0403 | `function-returning-function` | `FunctionReturningFunction(string)` | error | `'f' declared as function returning a function` |
-| PC0404 | `function-returning-array` | `FunctionReturningArray(string)` | error | `'g' declared as function returning an array` |
-| PC0405 | `declared-void` | `DeclaredVoid(string)` | error | `variable or field 'x' declared void` |
-| PC0406 | `storage-size-unknown` | `StorageSizeUnknown(string)` | error | `storage size of 'b' isn't known` |
-| PC0407 | `array-size-missing` | `ArraySizeMissing(string)` | error | `array size missing in 'b'` |
-| PC0408 | `typedef-initialized` | `TypedefInitialized(string)` | error | `typedef 'T' is initialized (use '__typeof__' instead)` |
-| PC0409 | `function-initialized` | `FunctionInitialized(string)` | error | `function 'f' is initialized like a variable` |
+| PC0401 | `array-of-functions` | `ArrayOfFunctions { name: string }` | error | `declaration of 'h' as array of functions` |
+| PC0402 | `array-of-voids` | `ArrayOfVoids { name: string }` | error | `declaration of 'a' as array of voids` |
+| PC0403 | `function-returning-function` | `FunctionReturningFunction { name: string }` | error | `'f' declared as function returning a function` |
+| PC0404 | `function-returning-array` | `FunctionReturningArray { name: string }` | error | `'g' declared as function returning an array` |
+| PC0405 | `declared-void` | `DeclaredVoid { name: string }` | error | `variable or field 'x' declared void` |
+| PC0406 | `storage-size-unknown` | `StorageSizeUnknown { name: string }` | error | `storage size of 'b' isn't known` |
+| PC0407 | `array-size-missing` | `ArraySizeMissing { name: string }` | error | `array size missing in 'b'` |
+| PC0408 | `typedef-initialized` | `TypedefInitialized { name: string }` | error | `typedef 'T' is initialized (use '__typeof__' instead)` |
+| PC0409 | `function-initialized` | `FunctionInitialized { name: string }` | error | `function 'f' is initialized like a variable` |
 | PC0410 | `definition-not-function` | `DefinitionNotFunction` | error | `expected '=', ',', ';', 'asm' or '__attribute__' before '{' token` |
 | PC0411 | `pedantic-parameter-names-only` | `PedanticParameterNamesOnly` | error (ISO only) | `parameter names (without types) in function declaration` |
 | PC0412 | `old-style-in-prototype` | `OldStyleInPrototype` | error | `old-style parameter declarations in prototyped function definition` |
-| PC0413 | `duplicate-parameter-name` | `DuplicateParameterName(string)` | error | `multiple parameters named 'a'` |
-| PC0414 | `no-such-parameter` | `NoSuchParameter(string)` | error | `declaration for parameter 'c' but no such parameter` |
-| PC0415 | `pedantic-implicit-int-parameter` | `PedanticImplicitIntParameter(string)` | error (ISO only) | `type of 'b' defaults to 'int'` |
-| PC0416 | `parameter-redefinition` | `ParameterRedefinition(string)` | error | `redefinition of parameter 'a'` |
-| PC0501 | `duplicate-member` | `DuplicateMember(string)` | error | `duplicate member 'a'` |
-| PC0502 | `field-is-function` | `FieldIsFunction(string)` | error | `field 'f' declared as a function` |
-| PC0503 | `pedantic-unnamed-member` | `PedanticUnnamedMember(string)` | error (ISO only) | `ISO C90 doesn't support unnamed structs/unions` |
+| PC0413 | `duplicate-parameter-name` | `DuplicateParameterName { name: string }` | error | `multiple parameters named 'a'` |
+| PC0414 | `no-such-parameter` | `NoSuchParameter { name: string }` | error | `declaration for parameter 'c' but no such parameter` |
+| PC0415 | `pedantic-implicit-int-parameter` | `PedanticImplicitIntParameter { name: string }` | error (ISO only) | `type of 'b' defaults to 'int'` |
+| PC0416 | `parameter-redefinition` | `ParameterRedefinition { name: string }` | error | `redefinition of parameter 'a'` |
+| PC0501 | `duplicate-member` | `DuplicateMember { name: string }` | error | `duplicate member 'a'` |
+| PC0502 | `field-is-function` | `FieldIsFunction { name: string }` | error | `field 'f' declared as a function` |
+| PC0503 | `pedantic-unnamed-member` | `PedanticUnnamedMember { edition: string }` | error (ISO only) | `ISO C90 doesn't support unnamed structs/unions` |
 | PC0504 | `flexible-array-in-union` | `FlexibleArrayInUnion` | error | `flexible array member in union` |
 | PC0505 | `flexible-array-not-at-end` | `FlexibleArrayNotAtEnd` | error | `flexible array member not at end of struct` |
 | PC0506 | `flexible-array-alone` | `FlexibleArrayAlone` | error | `flexible array member in a struct with no named members` |
 | PC0507 | `pedantic-flexible-array` | `PedanticFlexibleArray` | error (ISO only) | `ISO C90 does not support flexible array members` |
 | PC0601 | `pedantic-unnamed-no-instances` | `PedanticUnnamedNoInstances` | error (ISO only) | `unnamed struct/union that defines no instances` |
 | PC0602 | `pedantic-useless-type-name` | `PedanticUselessTypeName` | error (ISO only) | `useless type name in empty declaration` |
-| PC0603 | `specifier-in-empty-declaration` | `SpecifierInEmptyDeclaration(string)` | error | `'inline' in empty declaration` |
-| PC0604 | `storage-in-file-scope-empty` | `StorageInFileScopeEmpty(string)` | error | `'auto' in file-scope empty declaration` |
+| PC0603 | `specifier-in-empty-declaration` | `SpecifierInEmptyDeclaration { specifier: string }` | error | `'inline' in empty declaration` |
+| PC0604 | `storage-in-file-scope-empty` | `StorageInFileScopeEmpty { storage: string }` | error | `'auto' in file-scope empty declaration` |
 | PC0605 | `pedantic-empty-declaration` | `PedanticEmptyDeclaration` | error (ISO only) | `empty declaration` |
-| PC0701 | `different-kind-of-symbol` | `DifferentKindOfSymbol(string)` | error | `'x' redeclared as different kind of symbol` |
-| PC0702 | `enumerator-redeclared` | `EnumeratorRedeclared(string)` | error | `redeclaration of enumerator 'A'` |
-| PC0703 | `pedantic-typedef-redefined` | `PedanticTypedefRedefined(string)` | error (ISO only) | `redefinition of typedef 'T'` |
-| PC0704 | `static-follows-non-static` | `StaticFollowsNonStatic(string)` | error | `static declaration of 'x' follows non-static declaration` |
-| PC0705 | `non-static-follows-static` | `NonStaticFollowsStatic(string)` | error | `non-static declaration of 'x' follows static declaration` |
-| PC0706 | `redefinition` | `Redefinition(string)` | error | `redefinition of 'x'` |
-| PC0707 | `no-linkage-redeclared` | `NoLinkageRedeclared(string)` | error | `redeclaration of 'x' with no linkage` |
-| PC0708 | `extern-follows-no-linkage` | `ExternFollowsNoLinkage(string)` | error | `extern declaration of 'x' follows declaration with no linkage` |
-| PC0709 | `no-linkage-follows-extern` | `NoLinkageFollowsExtern(string)` | error | `declaration of 'x' with no linkage follows extern declaration` |
-| PC0710 | `nested-function-never-defined` | `NestedFunctionNeverDefined(string)` | error | `nested function 'g' declared but never defined` |
-| PC0711 | `wrong-kind-of-tag` | `WrongKindOfTag(string)` | error | `'s' defined as wrong kind of tag` |
-| PC0712 | `tag-redefined` | `TagRedefined(string, string)` | error | `redefinition of 'struct s'` |
-| PC0713 | `enum-redeclared` | `EnumRedeclared(string)` | error | `redeclaration of 'enum e'` |
+| PC0701 | `different-kind-of-symbol` | `DifferentKindOfSymbol { name: string }` | error | `'x' redeclared as different kind of symbol` |
+| PC0702 | `enumerator-redeclared` | `EnumeratorRedeclared { name: string }` | error | `redeclaration of enumerator 'A'` |
+| PC0703 | `pedantic-typedef-redefined` | `PedanticTypedefRedefined { name: string }` | error (ISO only) | `redefinition of typedef 'T'` |
+| PC0704 | `static-follows-non-static` | `StaticFollowsNonStatic { name: string }` | error | `static declaration of 'x' follows non-static declaration` |
+| PC0705 | `non-static-follows-static` | `NonStaticFollowsStatic { name: string }` | error | `non-static declaration of 'x' follows static declaration` |
+| PC0706 | `redefinition` | `Redefinition { name: string }` | error | `redefinition of 'x'` |
+| PC0707 | `no-linkage-redeclared` | `NoLinkageRedeclared { name: string }` | error | `redeclaration of 'x' with no linkage` |
+| PC0708 | `extern-follows-no-linkage` | `ExternFollowsNoLinkage { name: string }` | error | `extern declaration of 'x' follows declaration with no linkage` |
+| PC0709 | `no-linkage-follows-extern` | `NoLinkageFollowsExtern { name: string }` | error | `declaration of 'x' with no linkage follows extern declaration` |
+| PC0710 | `nested-function-never-defined` | `NestedFunctionNeverDefined { name: string }` | error | `nested function 'g' declared but never defined` |
+| PC0711 | `wrong-kind-of-tag` | `WrongKindOfTag { tag: string }` | error | `'s' defined as wrong kind of tag` |
+| PC0712 | `tag-redefined` | `TagRedefined { kind: string, tag: string }` | error | `redefinition of 'struct s'` |
+| PC0713 | `enum-redeclared` | `EnumRedeclared { tag: string }` | error | `redeclaration of 'enum e'` |
 | PC0801 | `break-outside` | `BreakOutside` | error | `break statement not within loop or switch` |
 | PC0802 | `continue-outside` | `ContinueOutside` | error | `continue statement not within a loop` |
 | PC0803 | `case-outside` | `CaseOutside` | error | `case label not within a switch statement` |
 | PC0804 | `default-outside` | `DefaultOutside` | error | `'default' label not within a switch statement` |
 | PC0805 | `multiple-defaults` | `MultipleDefaults` | error | `multiple default labels in one switch` |
-| PC0806 | `duplicate-label` | `DuplicateLabel(string)` | error | `duplicate label 'a'` |
-| PC0807 | `undefined-label` | `UndefinedLabel(string)` | error | `label 'a' used but not defined` |
+| PC0806 | `duplicate-label` | `DuplicateLabel { label: string }` | error | `duplicate label 'a'` |
+| PC0807 | `undefined-label` | `UndefinedLabel { label: string }` | error | `label 'a' used but not defined` |
 | PC0808 | `jump-into-statement-expression` | `JumpIntoStatementExpression` | error | `jump into statement expression` |
 | PC0809 | `switch-into-statement-expression` | `SwitchIntoStatementExpression` | error | `switch jumps into statement expression` |
-| PC0810 | `non-variable-in-for-loop` | `NonVariableInForLoop(string)` | error | `declaration of non-variable 'T' in 'for' loop initial declaration` |
-| PC0811 | `tag-in-for-loop` | `TagInForLoop(string)` | error | `'struct s' declared in 'for' loop initial declaration` |
-| PC0901 | `duplicate-case` | `DuplicateCase(int)` | warning | `duplicate case value` |
-| PC0902 | `overlapping-case` | `OverlappingCase(int, int)` | warning | `duplicate (or overlapping) case value` |
+| PC0810 | `non-variable-in-for-loop` | `NonVariableInForLoop { name: string }` | error | `declaration of non-variable 'T' in 'for' loop initial declaration` |
+| PC0811 | `tag-in-for-loop` | `TagInForLoop { tag: string }` | error | `'struct s' declared in 'for' loop initial declaration` |
+| PC0901 | `duplicate-case` | `DuplicateCase { value: int }` | warning | `duplicate case value` |
+| PC0902 | `overlapping-case` | `OverlappingCase { first: int, last: int }` | warning | `duplicate (or overlapping) case value` |
 | PC0903 | `case-not-integer` | `CaseNotInteger` | warning | `case label does not reduce to an integer constant` |
-| PC0904 | `array-size-not-integer` | `ArraySizeNotInteger(Option<string>)` | warning | `size of array 'a' has non-integer type` |
-| PC0905 | `array-size-negative` | `ArraySizeNegative(Option<string>)` | warning | `size of array 'a' is negative` |
-| PC0906 | `pedantic-zero-size-array` | `PedanticZeroSizeArray(Option<string>)` | warning (ISO only) | `ISO C forbids zero-size array 'a'` |
-| PC0907 | `bit-field-not-integer` | `BitFieldNotInteger(string)` | warning | `bit-field 'a' width not an integer constant` |
-| PC0908 | `bit-field-negative` | `BitFieldNegative(string)` | warning | `negative width in bit-field 'a'` |
-| PC0909 | `bit-field-zero` | `BitFieldZero(string)` | warning | `zero width for bit-field 'a'` |
-| PC0910 | `bit-field-too-wide` | `BitFieldTooWide(string)` | warning | `width of 'a' exceeds its type` |
-| PC0911 | `static-assert-failed` | `StaticAssertFailed(Option<string>)` | warning | `static assertion failed: "msg"` |
+| PC0904 | `array-size-not-integer` | `ArraySizeNotInteger { name: Option<string> }` | warning | `size of array 'a' has non-integer type` |
+| PC0905 | `array-size-negative` | `ArraySizeNegative { name: Option<string> }` | warning | `size of array 'a' is negative` |
+| PC0906 | `pedantic-zero-size-array` | `PedanticZeroSizeArray { name: Option<string> }` | warning (ISO only) | `ISO C forbids zero-size array 'a'` |
+| PC0907 | `bit-field-not-integer` | `BitFieldNotInteger { name: string }` | warning | `bit-field 'a' width not an integer constant` |
+| PC0908 | `bit-field-negative` | `BitFieldNegative { name: string }` | warning | `negative width in bit-field 'a'` |
+| PC0909 | `bit-field-zero` | `BitFieldZero { name: string }` | warning | `zero width for bit-field 'a'` |
+| PC0910 | `bit-field-too-wide` | `BitFieldTooWide { name: string }` | warning | `width of 'a' exceeds its type` |
+| PC0911 | `static-assert-failed` | `StaticAssertFailed { message: Option<string> }` | warning | `static assertion failed: "msg"` |
 | PC0912 | `alignment-not-power-of-two` | `AlignmentNotPowerOfTwo(int)` | warning | `requested alignment '3' is not a positive power of 2` |
 | PC0913 | `enumerator-not-integer` | `EnumeratorNotInteger(string)` | warning | `enumerator value for 'B' is not an integer constant` |
 

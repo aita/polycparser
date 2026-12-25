@@ -144,8 +144,8 @@ class Compare:
             self.differs(f"{'only polycparser' if k in ours else 'only GCC'} rejects {exprs[k]}")
         # GCC says whether the types are the same
         asserts, checked = "", []
-        for k, d in enumerate(x._0 for x in unit.decls if isinstance(x, c.FuncDef)):
-            ty = info.type_of(t.cast(t.Any, d.body[0])._0._0._1)
+        for k, d in enumerate(x.function for x in unit.decls if isinstance(x, c.FuncDef)):
+            ty = info.type_of(t.cast(t.Any, d.body[0]).stmt.expr.arg)
             name = str(ty)
             if k in ours or k in theirs or "<" in name or ":" in name or exprs[k].startswith(("__real__", "__imag__")):
                 continue

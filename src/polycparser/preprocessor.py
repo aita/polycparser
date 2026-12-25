@@ -2884,22 +2884,22 @@ class _Eval:
             step, e, live = todo.pop()
             if step == 0:
                 if isinstance(e, c_pp.Number):
-                    values.append(self.number(e._0))
+                    values.append(self.number(e.text))
                 elif isinstance(e, c_pp.CharLit):
-                    values.append(self.char(e._0))
+                    values.append(self.char(e.text))
                 elif isinstance(e, c_pp.Name):
                     values.append((0, False))
                 elif isinstance(e, c_pp.Defined):
-                    values.append((int(self.pp._is_defined(e._0)), False))
+                    values.append((int(self.pp._is_defined(e.name)), False))
                 elif isinstance(e, c_pp.Unary):
-                    todo += [(1, e, live), (0, e._1, live)]
+                    todo += [(1, e, live), (0, e.arg, live)]
                 elif isinstance(e, c_pp.Binary):
-                    if e._0 in ("&&", "||"):
-                        todo += [(2, e, live), (0, e._1, live)]
+                    if e.op in ("&&", "||"):
+                        todo += [(2, e, live), (0, e.left, live)]
                     else:
-                        todo += [(1, e, live), (0, e._2, live), (0, e._1, live)]
+                        todo += [(1, e, live), (0, e.right, live), (0, e.left, live)]
                 elif isinstance(e, c_pp.Cond):
-                    todo += [(2, e, live), (0, e._0, live)]
+                    todo += [(2, e, live), (0, e.cond, live)]
                 elif isinstance(e, c_pp.MacroCall):
                     raise _EvalError('missing binary operator before token "("')
                 else:
@@ -2907,23 +2907,23 @@ class _Eval:
             elif step == 2:
                 v = values[-1][0]
                 if isinstance(e, c_pp.Binary):
-                    todo += [(1, e, live), (0, e._2, live and (v != 0) == (e._0 == "&&"))]
+                    todo += [(1, e, live), (0, e.right, live and (v != 0) == (e.op == "&&"))]
                 else:
                     assert isinstance(e, c_pp.Cond)
-                    todo += [(1, e, live), (0, e._2, live and v == 0), (0, e._1, live and v != 0)]
+                    todo += [(1, e, live), (0, e.if_false, live and v == 0), (0, e.if_true, live and v != 0)]
             elif isinstance(e, c_pp.Unary):
                 v, u = values.pop()
-                if e._0 == "!":
+                if e.op == "!":
                     values.append((int(v == 0), False))
-                elif e._0 == "~":
+                elif e.op == "~":
                     values.append((_wrap(~v, u), u))
-                elif e._0 == "-":
+                elif e.op == "-":
                     values.append((_wrap(-v, u), u))
                 else:
                     values.append((v, u))
             elif isinstance(e, c_pp.Binary):
                 rhs = values.pop()
-                values.append(self.binary(e._0, values.pop(), rhs, live))
+                values.append(self.binary(e.op, values.pop(), rhs, live))
             else:
                 b, ub = values.pop()
                 a, ua = values.pop()
