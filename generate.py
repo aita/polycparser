@@ -19,7 +19,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 POLYPACT_REPO = "https://github.com/aita/polypact"
-POLYPACT_REV = "ebf7d6907947ad1771e5b76888bf11f6e178c0c3"
+POLYPACT_REV = "6ef9ef1234e464b909f1bb2d15ce4ecde7208be4"
 POLYPACT_ROOT = os.path.join(HERE, "build", "polypact")
 GRAMMARS = ("c.polypact", "c_pp.polypact")
 

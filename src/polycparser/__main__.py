@@ -112,13 +112,18 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stdout.buffer.write(pre.text.encode("utf-8", "surrogateescape"))
                 continue
             warnings: list[Diagnostic] = []
+            syntax_errors: list[CSyntaxError] = []
             try:
                 parsing: dict[str, t.Any] = {
                     "std": args.std, "compiler": args.compiler, "preprocess": not args.no_preprocess, "typedefs": args.typedef,
-                    "check": not args.no_semantics, "werror": werror, "disable": disable, "warnings": warnings, **options}
+                    "check": not args.no_semantics, "werror": werror, "disable": disable, "warnings": warnings,
+                    "syntax_errors": syntax_errors, **options}
                 unit = parse(stdin, **parsing) if stdin is not None else parse_file(path, **parsing)
             finally:
-                _print(*warnings)
+                _print(*warnings, *syntax_errors)
+            if syntax_errors:
+                status = 1
+                continue
         except PreprocessError as e:
             _print(*([d for d in e.diagnostics if d.severity == "error"] or e.diagnostics))
             status = 1

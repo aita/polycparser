@@ -83,7 +83,8 @@ def slow(*_: object) -> t.NoReturn:
 def run(source: str, std: str, how: int) -> None:
     try:
         if how < 7:
-            polycparser.parse(source, std=std, files=FILES, limits=LIMITS, line_directives=how != 0)
+            errors: list[CSyntaxError] | None = [] if how < 4 else None
+            polycparser.parse(source, std=std, files=FILES, limits=LIMITS, line_directives=how != 0, syntax_errors=errors)
         elif how == 7:
             polycparser.preprocess(source, std=std, files=FILES, limits=LIMITS)
         elif how == 8:

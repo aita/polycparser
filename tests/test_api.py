@@ -51,6 +51,34 @@ except CSyntaxError as e:
     assert (e.file, e.line) == ("m.c", 14), str(e)
     assert str(e).startswith("m.c:14:"), str(e)
 
+# Going on after syntax errors: all of them, and the tree of the rest
+found: list[CSyntaxError] = []
+unit = polycparser.parse("""#define END }
+int a = ;
+int f(int x) { int y = x + ; return y END
+int g(void) { if (a { f(1); } return 0; }
+int h(void) { int b) = 3 4 5 6; return 1; }
+= = = ;
+int last;
+""", filename="m.c", syntax_errors=found)
+assert [(e.file, e.line) for e in found] == [("m.c", 2), ("m.c", 3), ("m.c", 3), ("m.c", 4), ("m.c", 5), ("m.c", 6)], list(map(str, found))
+assert '"(" at 4:18 has no matching ")"' in found[3].message, found[3].message
+kinds = [type(d).__name__ for d in unit.decls]
+assert kinds == ["TopDecl", "FuncDef", "FuncDef", "FuncDef", "ErrorDecl", "TopDecl"], kinds
+assert "Missing" in c.to_sexp(unit.decls[0]) and "BError" in c.to_sexp(unit.decls[3]), c.to_sexp(unit)
+# (Nothing is appended without a syntax error, and then the semantic checks run)
+found = []
+polycparser.parse("int x;", syntax_errors=found)
+assert found == []
+try:
+    polycparser.parse("int f(void) { break; }", syntax_errors=found)
+    raise AssertionError("expected an error")
+except polycparser.CSemanticError:
+    assert found == []
+# Too many: the tree is empty
+unit = polycparser.parse("int f(void) { return 1 }\n" * 1000, syntax_errors=found)
+assert len(found) == 100 and len(unit.decls) == 0, (len(found), len(unit.decls))
+
 # Preprocessing errors
 try:
     polycparser.parse('#include "missing.h"\n', filename="m.c")

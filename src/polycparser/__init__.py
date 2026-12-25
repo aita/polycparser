@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import collections.abc as abc
 import datetime
+import re
 import threading
 import typing as t
 
@@ -150,12 +151,17 @@ class _Checks(t.NamedTuple):
     werror: bool | abc.Iterable[str]
     disable: abc.Iterable[str]
     warnings: list[Diagnostic] | None
+    syntax_errors: list[CSyntaxError] | None
+
+
+# With this many syntax errors, a parse that goes on gives up
+_MAX_SYNTAX_ERRORS = 100
 
 
 def _parse_unit(text: str, feats: c.Features, typedefs: abc.Iterable[str] = (), levels: c.Levels | None = None,
-                reports: list[c.Report] | None = None) -> TranslationUnit:
-    """Parse preprocessed C with these typedef names declared beforehand. Raises c.ParseError at the first
-    syntax error. What the semantic checks report goes in reports."""
+                reports: list[c.Report] | None = None, max_errors: int = 1) -> TranslationUnit:
+    """Parse preprocessed C with these typedef names declared beforehand. Raises c.ParseError if there are syntax
+    errors, at the max_errors-th at the latest. What the semantic checks report goes in reports."""
     states = None
     names = list(typedefs)
     if names:
@@ -169,11 +175,21 @@ def _parse_unit(text: str, feats: c.Features, typedefs: abc.Iterable[str] = (), 
     try:
         # (The checks recurse, see semantics.check)
         with recursion_limit(AST_DEPTH):
-            return c.parse_translation_unit(text, features=feats, states=states, levels=levels, reports=reports, max_errors=1, max_depth=AST_DEPTH)
+            return c.parse_translation_unit(text, features=feats, states=states, levels=levels, reports=reports, max_errors=max_errors, max_depth=AST_DEPTH)
     except c.ParseError as e:
         if e.errors:
             raise
         return t.cast(TranslationUnit, e.value)
+
+
+# What a message says of the bracket that is still open: `"(" at 5:18 has no matching ")"`
+_OPEN_AT = re.compile(r'(; "[(\[{]\S*" at )(\d+)(:\d+ has no matching )')
+
+
+def _place(pre: Preprocessed, file: str, line: int) -> str:
+    """The line of the output in its source file, with the file's name if it is not file."""
+    f, n = pre.origin(line)
+    return str(n) if f == file else f"{f}:{n}"
 
 
 def _parse_preprocessed(pre: Preprocessed | None, text: str, filename: str, std: str,
@@ -181,13 +197,24 @@ def _parse_preprocessed(pre: Preprocessed | None, text: str, filename: str, std:
     levels = semantics.levels(checks.werror, checks.disable) if checks.check else None
     reports: list[c.Report] = []
     try:
-        unit = _parse_unit(text, features(std), typedefs, levels, reports)
+        unit = _parse_unit(text, features(std), typedefs, levels, reports, 1 if checks.syntax_errors is None else _MAX_SYNTAX_ERRORS)
     except c.ParseError as e:
-        line, col = e.loc.start.line, e.loc.start.col
-        file = filename
-        if pre is not None:
-            file, line = pre.origin(line)
-        raise CSyntaxError(e.message, file, line, col, tuple(e.expected)) from None
+        located: list[CSyntaxError] = []
+        for x in e.errors:
+            line, col, message = x.loc.start.line, x.loc.start.col, x.message
+            file = filename
+            if pre is not None:
+                file, line = pre.origin(line)
+                message = _OPEN_AT.sub(lambda m: m[1] + _place(pre, file, int(m[2])) + m[3], message, count=1)
+            located.append(CSyntaxError(message, file, line, col, tuple(x.expected)))
+        if checks.syntax_errors is None:
+            raise located[0] from None
+        checks.syntax_errors.extend(located)
+        # (Without the semantic checks: they would report what follows from the syntax errors)
+        if e.has_value:
+            return t.cast(TranslationUnit, e.value)
+        dialect = c.Dialect(c.Edition[features(std).std.name], features(std).gnu)
+        return c.TranslationUnit(dialect, c.FrozenList())
     if checks.check:
         found = semantics.check(unit, text=text, filename=filename, origin=pre.origin if pre is not None else None,
                                 reports=reports, werror=checks.werror is True)
@@ -202,7 +229,8 @@ def _parse_preprocessed(pre: Preprocessed | None, text: str, filename: str, std:
 def parse(source: str, *, std: str = "gnu17", filename: str = "<stdin>", preprocess: bool = True,
           compiler: str | None = None, typedefs: abc.Iterable[str] = (), check: bool = True,
           werror: bool | abc.Iterable[str] = False, disable: abc.Iterable[str] = (),
-          warnings: list[Diagnostic] | None = None, **options: t.Any) -> TranslationUnit:
+          warnings: list[Diagnostic] | None = None, syntax_errors: list[CSyntaxError] | None = None,
+          **options: t.Any) -> TranslationUnit:
     """Parse a C translation unit from source text.
 
     With preprocess (the default), the text is preprocessed first (options as for preprocess);
@@ -211,10 +239,13 @@ def parse(source: str, *, std: str = "gnu17", filename: str = "<stdin>", preproc
     polycparser.semantics run on the result: their errors raise CSemanticError, and their warnings
     are appended to warnings (if given). werror: True, or names or codes of diagnostics
     (`duplicate-case`, `PC0901`), to report (those) warnings as errors; disable: names or codes of
-    warnings and pedantic errors not to report (see SEMANTICS.md; ValueError for others). Raises
-    CSyntaxError (CSemanticError for the semantic checks) or PreprocessError. The files that the
+    warnings and pedantic errors not to report (see SEMANTICS.md; ValueError for others).
+    With a list for syntax_errors, the parser goes on after a syntax error: the errors (up to 100) are
+    appended to it, and the result is the tree of the rest, without the semantic checks. In its place,
+    text with an error is c.ErrorDecl or c.BError, and an expression that is not there c.Missing.
+    Raises CSyntaxError (CSemanticError for the semantic checks) or PreprocessError. The files that the
     source may read are those of preprocess."""
-    checks = _Checks(check, werror, disable, warnings)
+    checks = _Checks(check, werror, disable, warnings, syntax_errors)
     if not preprocess:
         return _parse_preprocessed(None, source, filename, std, typedefs, checks)
     options.setdefault("cook_raw_strings", True)
@@ -225,10 +256,10 @@ def parse(source: str, *, std: str = "gnu17", filename: str = "<stdin>", preproc
 def parse_file(path: str, *, std: str = "gnu17", preprocess: bool = True, compiler: str | None = None,
                typedefs: abc.Iterable[str] = (), check: bool = True, werror: bool | abc.Iterable[str] = False,
                disable: abc.Iterable[str] = (), warnings: list[Diagnostic] | None = None,
-               **options: t.Any) -> TranslationUnit:
+               syntax_errors: list[CSyntaxError] | None = None, **options: t.Any) -> TranslationUnit:
     """Parse a C file (see parse). It may include any file, unless include_roots is given: give it for a file that is not trusted. Without
     preprocess, a file that cannot be read raises OSError."""
-    checks = _Checks(check, werror, disable, warnings)
+    checks = _Checks(check, werror, disable, warnings, syntax_errors)
     if not preprocess:
         return _parse_preprocessed(None, read_source(path), path, std, typedefs, checks)
     options.setdefault("cook_raw_strings", True)

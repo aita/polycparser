@@ -27,7 +27,7 @@ pip install polycparser
   on expansion, output and nesting ([Security](#security)).
 * **No dependencies**, and a command line.
 
-What it does not have: the types of expressions, going on after a syntax error, and writing C from an AST.
+What it does not have: the types of expressions, and writing C from an AST.
 
 ```python
 import polycparser
@@ -54,6 +54,32 @@ python -m polycparser -E --std c99 -I include -D DEBUG=1 file.c   # preprocess
 python -m polycparser --compiler cc file.c                          # print the AST
 python -m polycparser --check --compiler cc *.c                     # only errors
 ```
+
+## Syntax errors
+
+`parse` and `parse_file` raise `CSyntaxError` at the first syntax error, with `message`, `file`, `line`, `col` and
+`expected`. Give them a list as `syntax_errors` to go on after it: the errors are appended to the list, and the
+result is the tree of the rest.
+
+```python
+errors = []
+unit = polycparser.parse("""int a = ;
+int f(int x) { return x }
+int g(void) { int b) = 3; return 1; }
+""", filename="m.c", syntax_errors=errors)
+print(*errors, sep="\n")
+```
+
+```
+m.c:1:9: expected an initializer after `=`, found ";" (repaired by inserting an expression)
+m.c:2:25: expected ";" before "}" (repaired by inserting ";")
+m.c:3:20: expected a parameter declaration, "__asm", "__asm__", "asm", "{", ";", "=" or ",", found ")" (repaired by deleting ")")
+```
+
+The parser looks for a small change with which it can read on. An expression that is not there is `c.Missing` in the
+tree. If there is no such change, it skips to the end of the declaration or statement, which is
+`c.ErrorDecl(message)` or `c.BError(message)` in the tree. After 100 errors it gives up, and the tree is empty. The semantic checks
+only run on source without syntax errors. The command line reports all errors, and prints no tree if there are any.
 
 ## Dialects
 
@@ -281,7 +307,7 @@ Xeon at 2.10 GHz, 4 cores (each program uses one), 16 GiB of memory, Ubuntu 24.0
 | `typedef` names | tracked | tracked | guessed | tracked |
 | Semantic checks | those without types | few | none | all |
 | Types of expressions | no | no | no | yes |
-| Goes on after a syntax error | no | no | yes | yes |
+| Goes on after a syntax error | yes | no | yes | yes |
 | Writes C from the AST | no | yes | no | no |
 | Needs a binary | no, faster with it | no | yes | yes |
 

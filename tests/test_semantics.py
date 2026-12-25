@@ -352,9 +352,9 @@ CASES: list[tuple[str, dict[str, list[str]]]] = [
         'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:23: error[PC0501]: duplicate member 'a'"],
     }),
     ('struct s { int a; struct { int a; }; };', {
-        'c89': ["1:18: error[PC0501]: duplicate member 'a'", "1:19: error[PC0503]: ISO C90 doesn't support unnamed structs/unions"],
-        'c99': ["1:18: error[PC0501]: duplicate member 'a'", "1:19: error[PC0503]: ISO C99 doesn't support unnamed structs/unions"],
-        'c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:18: error[PC0501]: duplicate member 'a'"],
+        'c89': ["1:19: error[PC0503]: ISO C90 doesn't support unnamed structs/unions", "1:19: error[PC0501]: duplicate member 'a'"],
+        'c99': ["1:19: error[PC0503]: ISO C99 doesn't support unnamed structs/unions", "1:19: error[PC0501]: duplicate member 'a'"],
+        'c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:19: error[PC0501]: duplicate member 'a'"],
     }),
     ('union u { int a; struct { int b; } c; int c; };', {
         'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:43: error[PC0501]: duplicate member 'c'"],
@@ -700,7 +700,7 @@ CASES: list[tuple[str, dict[str, list[str]]]] = [
         'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:16: warning[PC0907]: bit-field 'a' width not an integer constant", "1:32: warning[PC0904]: size of array 'a' has non-integer type"],
     }),
     ('struct s { int : -1; };', {
-        'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:11: warning[PC0908]: negative width in bit-field '<anonymous>'"],
+        'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:12: warning[PC0908]: negative width in bit-field '<anonymous>'"],
     }),
     ('struct s { struct { int a; }; };', {
         'c89': ["1:12: error[PC0503]: ISO C90 doesn't support unnamed structs/unions"],
