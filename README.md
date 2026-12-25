@@ -9,6 +9,26 @@ preprocessor is written in Python and evaluates `#if` with the parser generated 
 pip install polycparser
 ```
 
+## Features
+
+* **C89 to C23**, each in its ISO and its GNU dialect ([Dialects](#dialects)): K&R definitions, `_Generic`,
+  `_Atomic`, `_BitInt`, `[[attributes]]`, `typeof`, `constexpr`, and from GNU C statement expressions,
+  `__attribute__`, `asm`, computed `goto`, nested functions, case ranges, ...
+* **Its own preprocessor**, which gives the tokens that `gcc -E` gives, `#embed` and `__VA_OPT__` included. With
+  `compiler="cc"` it reads the system's headers as they are: no fake headers, no macros to hide extensions.
+* **`typedef` names are found by the parser**, with their scopes, so `(T)*x` is read as what it is.
+* **A typed AST**: a class with `__slots__` and type hints for each kind of node, for `match` and for type checkers,
+  with the location of the node, which leads back to the line in the original file, through `#include` and macros.
+* **Semantic checks**: `break` outside a loop, `long long long`, duplicate members, labels that do not exist, ...
+  as GCC reports them, each with a code and a name ([Semantic checks](#semantic-checks)).
+* **Directives as an AST** too: `parse_directives` reads a file's `#if`, `#define`, ... without running them.
+* **Fast**: extension modules that parse a megabyte of C in 0.3 s; the same results without them, in plain Python.
+* **Safe for sources that are not trusted**: files are read only from the directories you allow, and there are limits
+  on expansion, output and nesting ([Security](#security)).
+* **No dependencies**, and a command line.
+
+What it does not have: the types of expressions, going on after a syntax error, and writing C from an AST.
+
 ```python
 import polycparser
 from polycparser import c
@@ -210,14 +230,60 @@ The parsers have optional extension modules (the lexer, the parsing loop, the ac
 classes in C, built with Cython from the `_polypact_c.pyx` and `_polypact_c_pp.pyx` polypact writes). The
 wheels have them. Where there is no wheel, `pip install` builds them, in about 95 s of CPU time and 600 MB of
 memory, if there is a C compiler (`POLYCPARSER_NO_CYTHON=1` skips them). The package runs as plain Python without
-them, with the same results. On Lua's `lvm.c` with glibc's headers (230 KiB preprocessed, Python 3.13):
+them, with the same results. `POLYPACT_NO_SPEEDUPS=1` turns them off at run time.
 
-| | preprocess | parse and check |
-|---|---|---|
-| plain Python | 0.58 s | 0.88 s |
-| with the extensions | 0.55 s | 0.54 s |
+### Compared with other C parsers for Python
 
-`POLYPACT_NO_SPEEDUPS=1` turns them off at run time.
+[Lua](https://github.com/lua/lua) 5.4.7 as one file (`onelua.c`), preprocessed by GCC. The times are for a parse, and for a parse
+and a visit of every node from Python; the memory is what the first parse adds to the process.
+
+**C99 with simple headers**, 577 KiB: GCC's extensions are off, and the headers are the ones that come with
+pycparser, since pycparser cannot read those of the system.
+
+| | parse | parse and visit | memory | |
+|---|---:|---:|---:|---|
+| **polycparser** | 0.15 s | 0.26 s | 50 MiB | with the semantic checks |
+| polycparser, plain Python | 2.06 s | 2.21 s | 49 MiB | with the semantic checks |
+| pycparser 3.12 | 1.92 s | 1.99 s | 44 MiB | plain Python |
+| pycparserext 2026.1 | 1.74 s | 1.81 s | 42 MiB | plain Python; with pycparser 3.11, as it fails with 3.12 |
+| tree-sitter-c 0.24.2 | 0.13 s | 0.17 s | 27 MiB | in C; a tree of the text, with some places marked as errors |
+| libclang 18.1.1 | 0.12 s | 0.71 s | 25 MiB | in C++; all of Clang's analysis, with types |
+
+**GNU C with glibc's headers**, 679 KiB, as `gcc -E` gives it:
+
+| | parse | parse and visit | memory | |
+|---|---:|---:|---:|---|
+| **polycparser** | 0.18 s | 0.31 s | 57 MiB | |
+| polycparser, plain Python | 2.42 s | 2.62 s | 56 MiB | |
+| pycparser, pycparserext | | | | a syntax error in the headers |
+| tree-sitter-c | 0.15 s | 0.19 s | 31 MiB | with some places marked as errors |
+| libclang | 0.13 s | 0.86 s | 25 MiB | 13 errors: `_Float128`, which GCC has and Clang 18 does not |
+
+**Preprocessing** the first, without a cache of headers from an earlier run:
+
+| | |
+|---|---:|
+| **polycparser** | 0.82 s |
+| pcpp 1.30 | 1.51 s |
+| `gcc -E` | 0.05 s |
+
+Measured in December 2026 with [`tools/bench.py`](https://github.com/aita/polycparser/blob/main/tools/bench.py), the best of several runs, on a virtual machine: Intel
+Xeon at 2.10 GHz, 4 cores (each program uses one), 16 GiB of memory, Ubuntu 24.04.5, Linux 6.18, CPython 3.13.18, GCC 13.3.0.
+
+### What they can do
+
+| | polycparser | pycparser | tree-sitter-c | libclang |
+|---|---|---|---|---|
+| Result | AST | AST | syntax tree of the text | AST |
+| C | C89 to C23, with GNU's extensions | C11, and C23 if asked; few extensions | C11 and parts of C23, common extensions | C89 to C23, with GNU's extensions |
+| Preprocessor | built in | runs a compiler's | none: directives are in the tree | built in |
+| Reads the system's headers | yes | with replacements ("fake headers") | yes, with errors in places | yes |
+| `typedef` names | tracked | tracked | guessed | tracked |
+| Semantic checks | those without types | few | none | all |
+| Types of expressions | no | no | no | yes |
+| Goes on after a syntax error | no | no | yes | yes |
+| Writes C from the AST | no | yes | no | no |
+| Needs a binary | no, faster with it | no | yes | yes |
 
 ## Development
 
