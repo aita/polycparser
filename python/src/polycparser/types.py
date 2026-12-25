@@ -17,6 +17,7 @@ that it has no signature of, and all that follows from an error reported already
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import re
 import typing as t
@@ -105,6 +106,7 @@ class Array(Type):
     of: Type
     length: int | None = None
     vla: bool = False
+    align: int = dataclasses.field(default=0, compare=False, repr=False)  # if a typedef gives it, or its elements, another
     weight: int = dataclasses.field(init=False, compare=False, repr=False)  # how many types it is made of
 
     def __post_init__(self) -> None:
@@ -348,6 +350,8 @@ def sizeof(ty: Type) -> int | None:
 def alignof(ty: Type) -> int | None:
     """The alignment of a type in bytes; None if it is not known."""
     while isinstance(ty, Array):
+        if ty.align:
+            return ty.align
         ty = ty.of
     if isinstance(ty, Record):
         return ty.decl.align if ty.decl.size is not None else None
@@ -477,7 +481,8 @@ def compatible(a: Type, b: Type) -> bool:
 
 def _transparent(a: Type, b: Type) -> bool:
     for x, y in ((a, b), (b, a)):
-        if isinstance(x, Record) and x.decl.transparent and any(compatible(unqualified(m.type), unqualified(y)) for m in x.decl.members or ()):
+        # (An old extension: also a union without a tag, if the sizes are the same)
+        if isinstance(x, Record) and (x.decl.transparent or x.decl.kind == "union" and x.decl.tag is None and sizeof(x) == sizeof(y)) and any(compatible(unqualified(m.type), unqualified(y)) for m in x.decl.members or ()):
             return True
     return False
 
@@ -545,6 +550,8 @@ CODES = {
     "PC1016": "generic-selection",
     "PC1017": "invalid-address",
     "PC1018": "not-an-integer",
+    "PC1019": "jump-into-scope",
+    "PC1020": "function-redefinition",
     "PC1051": "implicit-function-declaration",
     "PC1052": "int-conversion",
     "PC1053": "incompatible-pointer-types",
@@ -553,6 +560,8 @@ CODES = {
     "PC1056": "return-mismatch",
     "PC1057": "excess-initializers",
     "PC1058": "static-assertion-failed",
+    "PC1059": "duplicate-case-value",
+    "PC1060": "case-outside-range",
 }
 
 
@@ -596,7 +605,7 @@ class _V:
 
 
 class _Sym:
-    __slots__ = ("align", "auto", "defined", "implicit", "kind", "linked", "reg", "ty", "val")
+    __slots__ = ("align", "auto", "defined", "implicit", "inline", "kind", "linked", "reg", "ty", "val")
 
     def __init__(self, kind: str, ty: Type, val: int | None = None) -> None:
         self.kind = kind  # "var", "typedef", "enumerator"
@@ -608,8 +617,11 @@ class _Sym:
         self.implicit = False  # a function that was called before a declaration
         self.linked = False  # with linkage: its declarations in other scopes are of the same thing
         self.defined = False
+        self.inline = ""  # of a function definition: "inline", "extern" if another definition may follow, "" if neither
 
 
+#: The variably modified declarations in scope: the last one, and those before it
+_VM = tuple[t.Any, str]
 _BAD = _V(UNKNOWN)
 _Names = dict[str, _Sym]
 _Tags = dict[str, RecordDecl | EnumDecl]
@@ -735,11 +747,26 @@ def _void_ptr(ty: Type) -> bool:
 class _Function:
     """The function whose body is read."""
 
-    __slots__ = ("returns", "undeclared")
+    __slots__ = ("gotos", "labels", "returns", "undeclared")
 
     def __init__(self, returns: Type) -> None:
         self.returns = returns
         self.undeclared: set[str] = set()
+        self.labels: dict[str, list[_VM | None]] = {}  # what is in scope at each
+        self.gotos: list[tuple[c.Loc, str, _VM | None]] = []
+
+
+class _Switch:
+    """The switch statement whose body is read."""
+
+    __slots__ = ("bits", "firsts", "lasts", "ty", "vm")
+
+    def __init__(self, ty: Type, bits: bool, vm: _VM | None) -> None:
+        self.ty = unqualified(ty)
+        self.bits = bits  # on a bit-field
+        self.vm = vm
+        self.firsts: list[int] = []  # of its labels, in order; they do not overlap
+        self.lasts: list[int] = []
 
 
 _OP = {
@@ -764,6 +791,8 @@ class _Checker:
         self.fn: _Function | None = None
         self.params: tuple[_Names, _Tags, list[str | None]] | None = None
         self.pack: list[int] = [0]
+        self.vms: list[_VM | None] = [None]  # beside names: the last variably modified declaration in scope
+        self.switch: _Switch | None = None
         self.tentative: list[tuple[str, _Sym, c.Loc]] = []
         self.exprs: dict[type, t.Callable[[t.Any], _V]] = {
             getattr(c, n[2:]): getattr(self, n) for n in dir(self) if n.startswith("e_")}
@@ -787,10 +816,12 @@ class _Checker:
     # ------------------------------------------------ Scopes
 
     def enter(self) -> None:
+        self.vms.append(self.vms[-1])
         self.names.append({})
         self.tags.append({})
 
     def leave(self) -> None:
+        self.vms.pop()
         self.names.pop()
         self.tags.pop()
 
@@ -840,7 +871,7 @@ class _Checker:
         for a in attrs:
             for item in t.cast("c.GnuAttribute | c.StdAttribute", a).items:
                 name = item.name.strip("_")
-                if name in ("aligned", "packed", "vector_size", "mode", "transparent_union", "copy", "ms_struct"):
+                if name in ("aligned", "packed", "vector_size", "mode", "transparent_union", "copy", "ms_struct", "gnu_inline"):
                     out[name] = [] if item.args is None else list(item.args.args if isinstance(item.args, c.AttrExprs) else t.cast(c.AttrTokens, item.args).tokens)
         return out
 
@@ -904,6 +935,8 @@ class _Checker:
                             sym = self.lookup(name)
                             ty = sym.ty if sym is not None and sym.kind == "typedef" else UNKNOWN
                             type_align = sym.align if sym is not None else 0
+                            if type_align and isinstance(ty, Array):
+                                ty = dataclasses.replace(ty, align=type_align)
                         case c.StructSpec():
                             ty = self.record(x, declares, self.attributes(_following(specs, i)))
                         case c.EnumSpec():
@@ -1024,6 +1057,7 @@ class _Checker:
                     members.append(Member(None, base, align=align, packed="packed" in fattrs))
                 continue
             for k, fd in enumerate(f.declarators):
+                self.type_align = type_align
                 name, ty = self.declarator(fd.decl, base) if fd.decl is not None else (None, base)
                 own = {**self.attributes(_own(f.specs)), **fattrs, **self.attributes(fd.attrs),
                        **self.attributes(_outer(fd.decl))}
@@ -1173,7 +1207,8 @@ class _Checker:
         return self.declarator(n.decl, ty)[1] if n.decl is not None else ty
 
     def declarator(self, d: c.Declarator, ty: Type) -> tuple[str | None, Type]:
-        """The name and type of a declarator for specifiers with type ty."""
+        """The name and type of a declarator for specifiers with type ty, whose alignment is type_align if that is not 0."""
+        base, type_align = ty, self.type_align
         while True:
             for qs in d.pointers:
                 q = self.quals(qs)
@@ -1192,7 +1227,9 @@ class _Checker:
                         d = inner
                         break
                     case c.DArray(inner_, bound):
-                        ty = _limited(self.array(ty, bound, x))
+                        of, ty = ty, _limited(self.array(ty, bound, x))
+                        if type_align and of is base and isinstance(ty, Array):
+                            ty.align = type_align
                         x = inner_
                     case c.DFunc(inner_, params):
                         ty = self.prototype(ty, params, x)
@@ -1283,6 +1320,7 @@ class _Checker:
                 s.reg = "Register" in storage
                 self.names[-1][name] = s
         self.params = (self.names.pop(), self.tags.pop(), names)
+        self.vms.pop()
         return _limited(Function(returns, tuple(unqualified(p) for p in types), ps.variadic))
 
     # ------------------------------------------------ Declarations
@@ -1309,6 +1347,7 @@ class _Checker:
             base = self.with_attributes(base, attrs)
         at_file = len(self.names) == 1
         for x in d.inits:
+            self.type_align = type_align
             name, ty = self.declarator(x.decl, base)
             own = self.attributes(x.attrs)
             if own:
@@ -1330,11 +1369,13 @@ class _Checker:
                         s.align = max([align, *aligned]) or (type_align if _element(ty) is base else 0)
                         if old is not None:
                             s.align = max(s.align, old.align)
+                        self.modified(name, ty)
                 continue
             if "AutoType" in storage or self.c23 and "Auto" in storage and not self.has_type(d.specs):
                 v = self.expr(x.init.value) if isinstance(x.init, c.IExpr) else _BAD
                 ty = qualified(unqualified(self.rvalue(v).ty), base.quals)
                 self.declare(name, ty, storage, loc, True)
+                self.modified(name, ty)
                 continue
             self.variable(name, ty, storage, x.init, loc, at_file)
 
@@ -1412,6 +1453,7 @@ class _Checker:
         external = "Extern" in storage
         s = self.declare(name, ty, storage, loc, init is not None)
         ty = s.ty
+        self.modified(name, ty)
         static = at_file or "Static" in storage or "Constexpr" in storage or external
         if init is not None:
             if _is_vla(ty) and not (isinstance(init, c.IList) and not init.items):
@@ -1441,6 +1483,21 @@ class _Checker:
             v = self.expr(init.value).val
             s.val = None if v is None else _wrap(ty, v)
 
+    def modified(self, name: str, ty: Type) -> None:
+        """Note a declaration in a block that a jump must not pass, if its type is variably modified."""
+        while isinstance(ty, (Array, Pointer, Function)):
+            if isinstance(ty, Array) and ty.vla:
+                self.vms[-1] = (self.vms[-1], name)
+                return
+            ty = ty.of if isinstance(ty, Array) else ty.to if isinstance(ty, Pointer) else ty.returns
+
+    def redefine(self, name: str, own: _Sym, old: _Sym | None, inline: str, loc: c.Loc) -> None:
+        """A definition of a function at file scope, after the declaration old. inline: as in _Sym."""
+        if old is not None and old.defined and (old.inline or inline) and (old.inline != "extern" or inline == "extern"):
+            # (The checks of the grammar report the others)
+            self.error("PC1020", loc, f"redefinition of '{name}'")
+        own.inline = inline
+
     def function(self, f: c.FunctionDef) -> None:
         base, storage, _ = self.specifiers(f.specs)
         self.params = None
@@ -1462,7 +1519,17 @@ class _Checker:
                 returns = UNKNOWN
             if ty.params is None or f.old_params:
                 self.defined_old = True
+            old = self.globals.get(name)
+            before = None if old is None else _Sym(old.kind, old.ty)
+            if old is not None and before is not None:
+                before.defined, before.inline = old.defined, old.inline
             own = self.declare(name, ty, storage | {"Static"} if len(self.names) > 1 else storage, f.loc, True, len(self.names) > 1, not self.has_type(f.specs))
+            if len(self.names) == 1:
+                gnu = "gnu_inline" in attrs or "gnu_inline" in self.attributes(_own(f.specs))
+                inline = "inline" if gnu or any(isinstance(x, c.SFunc) and _name(x.spec) == "Inline" for x in f.specs) else ""
+                if inline and "Extern" in storage and (self.c89 or gnu):
+                    inline = "extern"
+                self.redefine(name, own, before, inline, f.loc)
         self.enter()
         if params is not None:
             names, tags, order = params
@@ -1496,10 +1563,20 @@ class _Checker:
                     for n, a, b in zip(order, ps, given):
                         if not compatible(unqualified(a), unqualified(b)) and not compatible(unqualified(a), promoted(b) if _integral(b) else b):
                             self.error("PC1011", f.loc, f"argument '{n}' doesn't match prototype")
-        outer, self.fn = self.fn, _Function(returns)
+        (outer, switch), fn = (self.fn, self.switch), _Function(returns)
+        self.fn, self.switch = fn, None
         self.items(f.body)
-        self.fn = outer
+        self.jumps(fn)
+        self.fn, self.switch = outer, switch
         self.leave()
+
+    def jumps(self, fn: _Function) -> None:
+        """What the function's gotos jump into."""
+        for loc, name, vm in fn.gotos:
+            to = fn.labels.get(name)
+            # (With __label__, a name can have more than one label)
+            if to is not None and len(to) == 1 and not _within(vm, to[0]):
+                self.error("PC1019", loc, "jump into scope of identifier with variably modified type")
 
     def params_of(self, d: c.Declarator) -> tuple[_Names, _Tags, list[str | None]] | None:
         """The scope of the parameters of the function that a declarator defines: self.params, unless what is next to
@@ -2155,7 +2232,9 @@ class _Checker:
             if not name.startswith(("__builtin_", "__sync_", "__atomic_")):
                 before = self.externals.get(name)
                 if before is None and not self.c89 and name not in ("alloca",):
-                    if self.c23:
+                    if name in _BUILTINS and name.endswith("_chk"):
+                        pass  # (GCC says nothing)
+                    elif self.c23:
                         self.error("PC1001", f.loc, f"implicit declaration of function '{name}'")
                     else:
                         self.warn("PC1051", f.loc, f"implicit declaration of function '{name}'")
@@ -2383,9 +2462,10 @@ class _Checker:
         ty = self.type_name(e.ty)
         if self.type_align and e.ty.decl is None:
             return _V(ULONG, val=self.type_align)
-        while isinstance(ty, Array):
-            ty = ty.of
-        return _V(ULONG, val=alignof(ty) if self.measure(ty, e.loc, "__alignof__") else None)
+        of = ty
+        while isinstance(of, Array):
+            of = of.of
+        return _V(ULONG, val=alignof(ty) if self.measure(of, e.loc, "__alignof__") else None)
 
     def e_AlignofExpr(self, e: c.AlignofExpr) -> _V:
         v = self.expr(e.arg)
@@ -2697,12 +2777,46 @@ class _Checker:
             f(s)
 
     def label(self, x: c.Label) -> None:
+        if isinstance(x, c.LName):
+            if self.fn is not None:
+                self.fn.labels.setdefault(x.name, []).append(self.vms[-1])
+            return
+        if self.switch is not None and not _within(self.switch.vm, self.vms[-1]):
+            self.error("PC1019", x.loc, "switch jumps into scope of identifier with variably modified type")
+        values: list[int | None] = []
         for e in ((x.value,) if isinstance(x, c.LCase) else (x.first, x.last) if isinstance(x, c.LCaseRange) else ()):
             v = self.rvalue(self.expr(e))
             if isinstance(v.ty, Unknown):
                 continue
             if not _integral(v.ty) or v.nc:
                 self.error("PC1014", e.loc, "case label does not reduce to an integer constant")
+            else:
+                values.append(v.val)
+        if values and self.switch is not None:
+            self.case(self.switch, values[0], values[-1], x.loc)
+
+    def case(self, switch: _Switch, first: int | None, last: int | None, loc: c.Loc) -> None:
+        """A label for the values from first to last, None if they are not known."""
+        ty = _int_of(switch.ty)
+        if first is None or last is None or not isinstance(ty, Integer):
+            return
+        to = promoted(ty)
+        first, last = _wrap(to, first), _wrap(to, last)
+        if first > last:
+            return
+        low, high = (-(1 << ty.bits - 1), (1 << ty.bits - 1) - 1) if ty.signed else (0, 1 if ty.name == "_Bool" else (1 << ty.bits) - 1)
+        if not switch.bits and (first < low or last > high):
+            self.warn("PC1060", loc, "case label value is less than minimum value for type" if first < low else
+                      "case label value exceeds maximum value for type")
+            first, last = max(first, low), min(last, high)
+            if first > last:
+                return
+        i = bisect.bisect_left(switch.lasts, first)  # the first label that ends at `first` or later
+        if i < len(switch.lasts) and switch.firsts[i] <= last:
+            self.warn("PC1059", loc, "duplicate case value" if first == last else "duplicate (or overlapping) case value")
+            return
+        switch.firsts.insert(i, first)
+        switch.lasts.insert(i, last)
 
     def s_Labeled(self, s: c.Labeled) -> None:
         self.label(s.label)
@@ -2738,7 +2852,13 @@ class _Checker:
         v = self.value(s.cond)
         if self.not_void(v, s.cond.loc) and not _integral(v.ty):
             self.error("PC1018", s.cond.loc, "switch quantity not an integer")
+        outer, self.switch = self.switch, _Switch(v.ty, v.bits is not None, self.vms[-1])
         self.inner(s.body)
+        self.switch = outer
+
+    def s_Goto(self, s: c.Goto) -> None:
+        if self.fn is not None:
+            self.fn.gotos.append((s.loc, s.label, self.vms[-1]))
 
     def s_While(self, s: c.While) -> None:
         self.condition(s.cond)
@@ -2817,6 +2937,15 @@ def _following(specs: t.Sequence[c.Spec], i: int) -> t.Iterator[c.Attribute]:
         if not isinstance(s, c.SAttr):
             return
         yield s.attr
+
+
+def _within(vm: _VM | None, other: _VM | None) -> bool:
+    """Whether all that is in scope at `other` is so at `vm`."""
+    while vm is not other:
+        if vm is None:
+            return False
+        vm = vm[0]
+    return True
 
 
 def _is_vla(ty: Type) -> bool:

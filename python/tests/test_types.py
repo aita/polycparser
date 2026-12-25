@@ -73,6 +73,9 @@ REPORTS: list[tuple[str, list[str]]] = [
     ("int x = _Generic(1.0, int: 1);", ["error[PC1016]: '_Generic' selector of type 'double' is not compatible with any association"]),
     ("struct s { int a : 3; } x; int *p = &x.a;", ["error[PC1017]: cannot take address of bit-field 'a'"]),
     ("void f(double d) { switch (d) ; }", ["error[PC1018]: switch quantity not an integer"]),
+    ("void f(int n) { goto l; { int a[n]; l: ; } }", ["error[PC1019]: jump into scope of identifier with variably modified type"]),
+    ("void f(int n) { switch (n) { int (*p)[n]; case 1: ; } }", ["error[PC1019]: switch jumps into scope of identifier with variably modified type"]),
+    ("inline int f(void) { return 1; }\nint f(void) { return 2; }", ["error[PC1020]: redefinition of 'f'"]),
     ("int *p = 1;", ["warning[PC1052]: initialization of 'int *' from 'int' makes pointer from integer without a cast"]),
     ("void g(int *); void f(long *p) { g(p); }", ["warning[PC1053]: passing argument 1 of 'g' from incompatible pointer type"]),
     ("char *f(const char *p) { return p; }",
@@ -81,6 +84,9 @@ REPORTS: list[tuple[str, list[str]]] = [
     ("void f(void) { return 1; }", ["warning[PC1056]: 'return' with a value, in function returning void"]),
     ("int a[2] = { 1, 2, 3 };", ["warning[PC1057]: excess elements in array initializer"]),
     ("_Static_assert(sizeof(int) == 8, \"\");", ["warning[PC1058]: static assertion failed"]),
+    ("void f(int x) { switch (x) { case 0:\ncase 0x100000000: ; } }", ["warning[PC1059]: duplicate case value"]),
+    ("void f(long x) { switch (x) { case 1 ... 5:\ncase sizeof(int): ; } }", ["warning[PC1059]: duplicate case value"]),
+    ("void f(unsigned char x) { switch (x) { case 1: case 257: ; } }", ["warning[PC1060]: case label value exceeds maximum value for type"]),
 ]
 
 # Nothing is reported for these
@@ -105,6 +111,14 @@ GOOD = [
     "static int v[4]; static int *w = v + 2, *x = &v[1]; static long d = (long)v; void f(void) { static int *y = &v[3]; (void)y; }",
     "void g(int a[static 3], int f(void)); void h(int *a, int (*f)(void)) { g(a, f); }",
     "typedef int v4 __attribute__((vector_size(16))); v4 f(v4 a, v4 b) { v4 c = a + b; c[1] = 2; return -c * 3; }",
+    "void f(int n) { { int a[n]; l: ; goto l; } { int b[n]; goto m; } m: ; for (;;) { int c[n]; if (n) goto m; break; } }",
+    "void f(int n) { int a[n]; switch (n) { case 1: ; int b[n]; } switch (n) { case 2: { int c[n]; } case 3: ; } }",
+    "void f(int n) { { __label__ l; int a[n]; l: ; goto l; } { __label__ l; goto l; l: ; } }",
+    "extern inline __attribute__((gnu_inline)) int f(void) { return 1; } int f(void) { return 2; }",
+    "void f(unsigned x, signed char y) { switch (x) { case -1: case 0xfffffffe: ; } switch (y) { case -128 ... -1: case 0 ... 127: ; } }",
+    "int f(union { int a; }); int f(int a);",
+    "typedef int v[4] __attribute__((aligned(16))); typedef v w; w x; struct { char c; w a[2]; } y; int a[sizeof y == 48 ? 1 : -1];"
+    " int b[_Alignof(w) == 16 && _Alignof(w[2]) == 16 ? 1 : -1];",
     "int x; __typeof__(x) *p = &x; __auto_type q = &x; void f(void) { p = q; }",
 ]
 

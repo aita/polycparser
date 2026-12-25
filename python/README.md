@@ -256,9 +256,9 @@ print([(m.name, m.offset, str(m.type)) for m in record.decl.members])   # [('c',
 The sizes, the layout of structs (bit-fields, `packed`, `aligned`, `#pragma pack`, ...) and the types of constants are those of
 GCC on x86-64 Linux; there is no option for another target yet. What the checker does not know (the results of most of
 GCC's built-in functions, the layout of an `ms_struct`, ...) has the type `types.Unknown`, about which nothing is reported. It
-does not check everything that GCC does: for example the arguments of built-in functions, the operands of `asm`, jumps into
-the scope of a variable length array, and the arguments of attributes. It reports nothing for Lua and zlib, and errors
-that GCC 13 does not report in 8 of 10,844 files of GCC's own tests. It takes about as long as the parse itself. [`SEMANTICS.md`](https://github.com/aita/polycparser/blob/main/SEMANTICS.md#10-types) lists the
+does not check everything that GCC does: for example the arguments of built-in functions, the operands of `asm`, and the
+arguments of attributes. It reports nothing for Lua and zlib, and errors
+that GCC 13 does not report in 8 of 10,845 files of GCC's own tests; in 5 of these, newer versions of GCC do. It takes about as long as the parse itself. [`SEMANTICS.md`](https://github.com/aita/polycparser/blob/main/SEMANTICS.md#10-types) lists the
 codes. `tools/compare_types.py` compares types and layouts with GCC's for random expressions and structs.
 
 ## The preprocessor

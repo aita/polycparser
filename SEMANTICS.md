@@ -335,7 +335,7 @@ Storage classes and function specifiers on members are syntax errors already.
 | `extern declaration of 'x' follows declaration with no linkage` / `declaration of 'x' with no linkage follows extern declaration` | all | block scope |
 | `static declaration of 'x' follows non-static declaration` | all | file scope |
 | `non-static declaration of 'x' follows static declaration` | all | file-scope objects (functions inherit `static`) |
-| `redefinition of 'x'` | all | file scope: two initialized objects, two function definitions. Skipped when either is `inline` or `gnu_inline` (gnu89 `extern inline` allows a second definition; C99 `inline` does not — not reported) |
+| `redefinition of 'x'` | all | file scope: two initialized objects, two function definitions. Skipped when either is `inline` or `gnu_inline` (gnu89 `extern inline` allows a second definition; C99 `inline` does not: see PC1020) |
 | `redefinition of typedef 'T'` | ISO c89/c99 only | C11 allows it with the same type |
 | `redefinition of 'struct s'` / `redeclaration of 'enum e'` | all | same scope |
 | `'s' defined as wrong kind of tag` | all | a definition or `struct s;` against the current scope, a reference against all visible scopes |
@@ -415,6 +415,8 @@ in system headers. The levels are those of GCC 13: what it accepts with a warnin
 | PC1016 | `generic-selection` | `_Generic` with no association for the type, or two |
 | PC1017 | `invalid-address` | `&` of a bit-field or a `register` variable |
 | PC1018 | `not-an-integer` | `switch` on something else than an integer |
+| PC1019 | `jump-into-scope` | a `goto` or a `switch` into the scope of something with a variably modified type |
+| PC1020 | `function-redefinition` | two definitions of a function of which one is `inline` (but for the `extern inline` of gnu89 and `gnu_inline`); the others are PC0706 |
 | PC1051 | `implicit-function-declaration` | a call of a function that is not declared (in C89 this is fine, in C23 it is PC1001) |
 | PC1052 | `int-conversion` | a pointer from an integer, or the reverse, without a cast |
 | PC1053 | `incompatible-pointer-types` | a pointer from one to another type |
@@ -423,14 +425,15 @@ in system headers. The levels are those of GCC 13: what it accepts with a warnin
 | PC1056 | `return-mismatch` | `return` with a value in a `void` function, or without one in another |
 | PC1057 | `excess-initializers` | more initializers than members or elements |
 | PC1058 | `static-assertion-failed` | a static assertion that fails, whose value depends on types |
+| PC1059 | `duplicate-case-value` | two labels of a `switch` for the same value, once converted to the type of the `switch` |
+| PC1060 | `case-outside-range` | a `case` with a value that what `switch` is on cannot have |
 
 [`python/tests/test_types.py`](python/tests/test_types.py) has an example of each. (The GNU extension that takes some constants for
 integer constant expressions is followed more loosely than GCC does: `const int k = 3; ... case k:` is accepted.)
 
 ## Not checked
 
-Jumps into the scope of variably modified types, `case` values converted to the controlling type, `inline` definitions in
-C99 (`redefinition of 'f'`), `_Alignas` on a tag declaration in C90/C99 (pedantic, reserved spelling), the
+`_Alignas` on a tag declaration in C90/C99 (pedantic, reserved spelling), the
 empty-declaration pedwarns about tags with storage classes or qualifiers. Of what needs types: the arguments of GCC's
 built-in functions, the operands of `asm`, the arguments of attributes, and GCC's pedantic warnings about types.
 
