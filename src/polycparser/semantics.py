@@ -20,24 +20,26 @@ from __future__ import annotations
 import re
 import typing as t
 
-from . import c
+from . import c, types
 from ._safety import AST_DEPTH, recursion_limit
 from .c import Level, Levels, TranslationUnit
 from .preprocessor import Diagnostic
 
-__all__ = ["check", "levels"]
+__all__ = ["check", "levels", "type_levels"]
 
 
 def check(unit: TranslationUnit, *, text: str = "", filename: str = "<stdin>",
           origin: t.Callable[[int], tuple[str, int]] | None = None, levels: Levels | None = None,
-          reports: t.Iterable[c.Report] | None = None, werror: bool = False) -> list[Diagnostic]:
+          reports: t.Iterable[c.Report] | None = None, werror: bool = False,
+          type_reports: t.Iterable[types.Report] = (), type_levels: t.Mapping[str, str] | None = None) -> list[Diagnostic]:
     """The diagnostics (errors and warnings) of unit, a translation unit parsed from text.
 
     text (the parser's input) gives, through its linemarkers, the system headers; origin maps a
     line of text to its source (file, line), as Preprocessed.origin does (by default, from the
     linemarkers in text, or filename and the line). levels sets the level of diagnostics; reports
     are those of the parse, which has run the checks (else they run here); with
-    werror, warnings are reported as errors. The diagnostics are in the order of the source."""
+    werror, warnings are reported as errors. type_reports: those of polycparser.types to put among them, but for those on a line
+    that has another; type_levels: from type_levels. The diagnostics are in the order of the source."""
     # The check function recurses as deep as the AST, and along lists (GCC's limits tests nest
     # declarators by the thousand, and have 100000 declarations)
     if reports is None:
@@ -61,6 +63,14 @@ def check(unit: TranslationUnit, *, text: str = "", filename: str = "<stdin>",
         code = info.code if info is not None else None
         severity = "error" if werror else str(r.level)
         found.append((line, col, Diagnostic(severity, r.message, file, src_line, col, code)))
+    taken = {line for line, _, _ in found}
+    for x in type_reports:
+        line, col = x.loc.start.line, x.loc.start.col
+        severity = (type_levels or {}).get(x.code) or ("error" if werror else x.severity)
+        if line == 0 or line in taken or severity == "none" or x.severity == "warning" and lines.in_system_header(line):
+            continue
+        file, src_line = origin(line) if origin is not None else lines.origin(line)
+        found.append((line, col, Diagnostic(severity, x.message, file, src_line, col, x.code)))
     found.sort(key=lambda x: (x[0], x[1]))  # stable: the order of the reports at one place
     return [d for _, _, d in found]
 
@@ -79,16 +89,30 @@ def levels(werror: bool | t.Iterable[str] = False, disable: t.Iterable[str] = ()
     lv = Levels()
     if werror is not True and werror is not False:
         for name in werror:
-            if not lv.set(name, Level.ERROR):
+            if not lv.set(name, Level.ERROR) and _type_code(name) is None:
                 raise ValueError(f"unknown diagnostic: {name}")
     for name in disable:
         info = _info(name)
-        if info is None:
+        code = _type_code(name)
+        if code is not None and types.is_warning(code):
+            continue
+        if info is None and code is None:
             raise ValueError(f"unknown diagnostic: {name}")
-        if not (info.name.startswith("pedantic-") or (info.code or "").startswith("PC09")):
+        if info is None or not (info.name.startswith("pedantic-") or (info.code or "").startswith("PC09")):
             raise ValueError(f"{name} is an error of C's constraints and cannot be disabled")
         lv.set(name, Level.NONE)
     return lv
+
+
+def type_levels(werror: bool | t.Iterable[str] = False, disable: t.Iterable[str] = ()) -> dict[str, str]:
+    """The severities ("error", or "none") that these options, as those of levels, give to codes of polycparser.types."""
+    names = [] if werror is True or werror is False else list(werror)
+    return {code: severity for severity, some in (("error", names), ("none", disable)) for name in some if (code := _type_code(name)) is not None}
+
+
+def _type_code(name: str) -> str | None:
+    """The code that a name or code is, if it is one of polycparser.types."""
+    return next((code for code, n in types.CODES.items() if name in (code, n)), None)
 
 
 def _info(name: str) -> c.DiagnosticInfo | None:

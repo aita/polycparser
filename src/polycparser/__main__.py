@@ -74,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--typedef", action="append", default=[], help="a typedef name declared beforehand")
     ap.add_argument("--check", action="store_true", help="print only errors")
     ap.add_argument("--no-semantics", action="store_true", help="only parse: skip the semantic checks")
+    ap.add_argument("--types", action="store_true", help="check the types of expressions too (for x86-64 Linux)")
     ap.add_argument("--werror", action="store_true",
                     help="report warnings of the semantic checks as errors (--werror=LIST: only those listed)")
     ap.add_argument("--disable", action="append", default=[], metavar="LIST",
@@ -117,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
                 parsing: dict[str, t.Any] = {
                     "std": args.std, "compiler": args.compiler, "preprocess": not args.no_preprocess, "typedefs": args.typedef,
                     "check": not args.no_semantics, "werror": werror, "disable": disable, "warnings": warnings,
-                    "syntax_errors": syntax_errors, **options}
+                    "syntax_errors": syntax_errors, "types": args.types, **options}
                 unit = parse(stdin, **parsing) if stdin is not None else parse_file(path, **parsing)
             finally:
                 _print(*warnings, *syntax_errors)

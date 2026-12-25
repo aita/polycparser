@@ -24,7 +24,7 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 
 * **Numbering.** `PCxxyy`: `xx` is the category (01 storage classes, 02 function specifiers and
   alignment, 03 type specifiers, 04 declarators, 05 struct and union members, 06 empty
-  declarations, 07 scopes and redeclarations, 08 statements, 09 constant evaluation), `yy` numbers
+  declarations, 07 scopes and redeclarations, 08 statements, 09 constant evaluation, 10 types), `yy` numbers
   the diagnostics of a category in order. A code is never reused: a check that is removed keeps its
   code, listed below as reserved (none yet), and new ones take the next number of their category.
 * **Levels.** The structural checks (01 to 08) are errors. The results of constant evaluation (09:
@@ -389,14 +389,50 @@ Corner cases found against GCC:
 * gnu17 accepts `auto x = 1;` in a block (implicit int, a warning); polycparser's grammar rejects it
   (a syntax error; not a semantic check).
 
-## Not checked (need types or more)
+## 10 Types
 
-Conflicting types, `register` variables whose address is taken, `void` function returning a value,
-VLAs (C90 and at file scope), jumps into the scope of variably modified types, calls and
-assignments, `case` values converted to the controlling type, initializers that are not constant,
-`inline` definitions in C99 (`redefinition of 'f'`), `_Alignas` on a tag declaration in C90/C99
-(pedantic, reserved spelling), the empty-declaration pedwarns about tags with storage classes or
-qualifiers.
+These need the types of expressions, so they are not in the grammar but in `src/polycparser/types.py`, and run only when asked
+for (`types=True`, `--types`). They do not repeat what the checks above report on the same line, and their warnings are not reported
+in system headers. The levels are those of GCC 13: what it accepts with a warning that is on by default is a warning here.
+
+| Code | Name | What |
+|---|---|---|
+| PC1001 | `undeclared` | a name that is not declared |
+| PC1002 | `no-such-member` | a member that the struct or union does not have, or a member of something else |
+| PC1003 | `incomplete-type` | an object, a member, `sizeof` or `*` of an incomplete type |
+| PC1004 | `invalid-operands` | operands whose types the operator does not take, a condition that is no scalar |
+| PC1005 | `not-an-lvalue` | `=`, `++`, `--` or `&` of a value |
+| PC1006 | `read-only` | assignment to something `const`, or a struct with a `const` member |
+| PC1007 | `incompatible-types` | an assignment, argument, initialization or `return` that no conversion allows |
+| PC1008 | `void-value` | the use of the value of a `void` expression |
+| PC1009 | `not-callable` | a call of something else than a function |
+| PC1010 | `argument-count` | too few or too many arguments |
+| PC1011 | `conflicting-types` | declarations of one name with types that are not compatible |
+| PC1012 | `invalid-conversion` | a cast that there is not, as from a struct |
+| PC1013 | `invalid-initializer` | an initializer that does not fit, a designator of nothing |
+| PC1014 | `not-constant` | something else than a constant in a static initializer, `case`, `enum`, width of a bit-field, ... |
+| PC1015 | `invalid-declaration` | a type that a declaration cannot have: a `void` variable, an array at file scope whose length is not constant, ... |
+| PC1016 | `generic-selection` | `_Generic` with no association for the type, or two |
+| PC1017 | `invalid-address` | `&` of a bit-field or a `register` variable |
+| PC1018 | `not-an-integer` | `switch` on something else than an integer |
+| PC1051 | `implicit-function-declaration` | a call of a function that is not declared (in C89 this is fine, in C23 it is PC1001) |
+| PC1052 | `int-conversion` | a pointer from an integer, or the reverse, without a cast |
+| PC1053 | `incompatible-pointer-types` | a pointer from one to another type |
+| PC1054 | `discarded-qualifiers` | a pointer to something `const` where the target is not |
+| PC1055 | `pointer-comparison` | comparison of pointers to different types, or of a pointer and an integer |
+| PC1056 | `return-mismatch` | `return` with a value in a `void` function, or without one in another |
+| PC1057 | `excess-initializers` | more initializers than members or elements |
+| PC1058 | `static-assertion-failed` | a static assertion that fails, whose value depends on types |
+
+[`tests/test_types.py`](tests/test_types.py) has an example of each. (The GNU extension that takes some constants for
+integer constant expressions is followed more loosely than GCC does: `const int k = 3; ... case k:` is accepted.)
+
+## Not checked
+
+Jumps into the scope of variably modified types, `case` values converted to the controlling type, `inline` definitions in
+C99 (`redefinition of 'f'`), `_Alignas` on a tag declaration in C90/C99 (pedantic, reserved spelling), the
+empty-declaration pedwarns about tags with storage classes or qualifiers. Of what needs types: the arguments of GCC's
+built-in functions, the operands of `asm`, the arguments of attributes, and GCC's pedantic warnings about types.
 
 ## What carries over to C++
 

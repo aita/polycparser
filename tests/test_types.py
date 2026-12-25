@@ -1,0 +1,229 @@
+"""Tests of the types of expressions (polycparser.types). GCC 13 agrees with each of REPORTS: it reports the same at the same line.
+
+    POLYCPARSER_GCC=gcc python3 test_types.py   # also compare with GCC, and print differences
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import typing as t
+
+import polycparser
+from polycparser import c, types
+
+DECLS = """
+typedef unsigned char u8; typedef struct node { struct node *next; int value : 5; union { long l; double d; }; char name[10]; } node;
+enum color { RED, GREEN = 5 }; enum big { HUGE = 0x100000000 };
+int i; unsigned u; long l; char ch; u8 b; float f; double d; node n, *p; const node *cp; enum color e; int a[3][4]; int fn(int, char *);
+int (*fp)(int, char *); void *vp; volatile int vi; const char *s;
+"""
+
+# (An expression after DECLS, its type)
+TYPES = [
+    ("i", "int"), ("i + 1L", "long int"), ("ch + ch", "int"), ("b << 2", "int"), ("u + i", "unsigned int"), ("u + l", "long int"),
+    ("f + i", "float"), ("f * d", "double"), ("i == l", "int"), ("!d", "int"), ("-ch", "int"), ("-u", "unsigned int"), ("vi", "volatile int"),
+    ("vi + 0", "int"), ("n", "struct node"), ("n.next", "struct node *"), ("p->next->value", "int"), ("n.d", "double"), ("p->l", "long int"),
+    ("cp->name", "const char[10]"), ("cp->name[0]", "const char"), ("&n.name", "char (*)[10]"), ("*p", "struct node"), ("p + 1", "struct node *"),
+    ("p - p", "long int"), ("a", "int[3][4]"), ("a[1]", "int[4]"), ("*a", "int[4]"), ("&a[1]", "int (*)[4]"), ("a + 1", "int (*)[4]"),
+    ("1[a][2]", "int"), ("fn", "int (int, char *)"), ("&fn", "int (*)(int, char *)"), ("fn(1, 0)", "int"), ("fp", "int (*)(int, char *)"),
+    ("(*fp)(1, 0)", "int"), ("e", "enum color"), ("e + 1", "unsigned int"), ("RED", "int"), ("HUGE", "long unsigned int"), ("sizeof i", "long unsigned int"),
+    ("(char)i", "char"), ("(void)i", "void"), ("i ? p : 0", "struct node *"), ("i ? p : vp", "void *"), ("i ? cp : p", "const struct node *"),
+    ("i ? 1 : 2.0f", "float"), ("i ?: l", "long int"), ("i = 3.5", "int"), ("i, d", "double"), ('"abc"', "char[4]"), ('L"ab"', "int[3]"),
+    ("'a'", "int"), ("1", "int"), ("2147483648", "long int"), ("0x80000000", "unsigned int"), ("1ull", "long long unsigned int"), ("1.5f", "float"),
+    ("1.0L", "long double"), ("2.0i", "_Complex double"), ("(node){0}.value", "int"), ("(int[]){1, 2, 3}", "int[3]"), ("({ int x = 1; x + 1L; })", "long int"),
+    ("_Generic(ch, int: 1, char: 2.0, default: s)", "double"), ("&i ? s : s", "const char *"), ("__real__ 2.0i", "double"), ("s[0]", "const char"),
+    ("__builtin_strlen(s)", "long unsigned int"), ("__builtin_expect(i, 1)", "long int"), ("_Alignof(int)", "long unsigned int"),
+]
+
+# (A snippet, "line: severity[code]: message" of each report in gnu17)
+REPORTS: list[tuple[str, list[str]]] = [
+    ("int f(void) { return x; }", ["error[PC1001]: 'x' undeclared (first use in this function)"]),
+    ("int a[n];", ["error[PC1001]: 'n' undeclared here (not in a function)"]),
+    ("int f(void) { return g(); }", ["warning[PC1051]: implicit declaration of function 'g'"]),
+    ("struct s { int a; } x; int f(void) { return x.b; }", ["error[PC1002]: 'struct s' has no member named 'b'"]),
+    ("int x; int f(void) { return x.b; }", ["error[PC1002]: request for member 'b' in something not a structure or union"]),
+    ("struct s *p; int f(void) { return p->b; }", ["error[PC1003]: invalid use of undefined type 'struct s'"]),
+    ("struct s; void f(void) { struct s x; }", ["error[PC1003]: storage size of 'x' isn't known"]),
+    ("struct s { struct t x; };", ["error[PC1003]: field 'x' has incomplete type"]),
+    ("int f(char *p) { return p * 2; }", ["error[PC1004]: invalid operands to binary * (have 'char *' and 'int')"]),
+    ("int f(int x) { return *x; }", ["error[PC1004]: invalid type argument of unary '*' (have 'int')"]),
+    ("int f(int x) { return x[1]; }", ["error[PC1004]: subscripted value is neither array nor pointer nor vector"]),
+    ("struct s { int a; }; int f(struct s x) { if (x) return 1; return 0; }", ["error[PC1004]: used struct type value where scalar is required"]),
+    ("void f(int x) { (x + 1) = 2; }", ["error[PC1005]: lvalue required as left operand of assignment"]),
+    ("int *f(void) { return &1; }", ["error[PC1005]: lvalue required as unary '&' operand"]),
+    ("void f(void) { const int x = 1; x = 2; }", ["error[PC1006]: assignment of read-only variable 'x'"]),
+    ("struct s { const int a; } x, y; void f(void) { x = y; }", ["error[PC1006]: assignment of read-only variable 'x'"]),
+    ("struct s { int a; } x; void f(void) { x = 1; }", ["error[PC1007]: incompatible types when assigning to type 'struct s' from type 'int'"]),
+    ("struct s { int a; } x; void g(int); void f(void) { g(x); }",
+     ["error[PC1007]: incompatible type for argument 1 of 'g'; have 'struct s', expected 'int'"]),
+    ("void g(void); int f(void) { return g(); }", ["error[PC1008]: void value not ignored as it ought to be"]),
+    ("int x; void f(void) { x(); }", ["error[PC1009]: called object 'x' is not a function or function pointer"]),
+    ("void g(int); void f(void) { g(); }", ["error[PC1010]: too few arguments to function 'g'"]),
+    ("void g(int); void f(void) { g(1, 2); }", ["error[PC1010]: too many arguments to function 'g'"]),
+    ("int f(int); long f(int);", ["error[PC1011]: conflicting types for 'f'; have 'long int (int)'"]),
+    ("struct s { int a; } x; int *f(void) { return (int *)x; }", ["error[PC1012]: cannot convert to a pointer type"]),
+    ("struct s { int a; } x = 1;", ["error[PC1013]: invalid initializer"]),
+    ("int a[2] = { [3] = 1 };", ["error[PC1013]: array index in initializer exceeds array bounds"]),
+    ("int g(void); int x = g();", ["error[PC1014]: initializer element is not constant"]),
+    ("void f(int x) { switch (x) { case x: ; } }", ["error[PC1014]: case label does not reduce to an integer constant"]),
+    ("typedef void v; static v x;", ["error[PC1015]: variable or field 'x' declared void"]),
+    ("int n; int a[n];", ["error[PC1015]: variably modified type at file scope"]),
+    ("int x = _Generic(1.0, int: 1);", ["error[PC1016]: '_Generic' selector of type 'double' is not compatible with any association"]),
+    ("struct s { int a : 3; } x; int *p = &x.a;", ["error[PC1017]: cannot take address of bit-field 'a'"]),
+    ("void f(double d) { switch (d) ; }", ["error[PC1018]: switch quantity not an integer"]),
+    ("int *p = 1;", ["warning[PC1052]: initialization of 'int *' from 'int' makes pointer from integer without a cast"]),
+    ("void g(int *); void f(long *p) { g(p); }", ["warning[PC1053]: passing argument 1 of 'g' from incompatible pointer type"]),
+    ("char *f(const char *p) { return p; }",
+     ["warning[PC1054]: returning 'const char *' from a function with return type 'char *' discards 'const' qualifier from pointer target type"]),
+    ("int f(int *p, long *q) { return p == q; }", ["warning[PC1055]: comparison of distinct pointer types lacks a cast"]),
+    ("void f(void) { return 1; }", ["warning[PC1056]: 'return' with a value, in function returning void"]),
+    ("int a[2] = { 1, 2, 3 };", ["warning[PC1057]: excess elements in array initializer"]),
+    ("_Static_assert(sizeof(int) == 8, \"\");", ["warning[PC1058]: static assertion failed"]),
+]
+
+# Nothing is reported for these
+GOOD = [
+    "extern void x; void y;",
+    "int x = sizeof(struct { char c; double d; }) == 16 ? 1 : -1; int a[sizeof(struct { char c; double d; }) == 16 ? 1 : -1];",
+    "extern int a[]; int a[3]; extern int a[]; int f(void) { return sizeof a; }",
+    "int f(); int f(int x) { return x; } int g(void) { return f(1); }",
+    "float f(float, short); float f(x, y) float x; short y; { return x + y; }",
+    "typedef union { int *i; long *l; } u __attribute__((transparent_union)); void f(u); void g(long *p) { f(p); f(0); }",
+    "struct s { int a; struct { int b; union { int c; }; }; } x = { .c = 1, .b = 2 }; int f(void) { return x.c; }",
+    "struct p { int x, y; } a[] = { 1, 2, 3, 4, { 5 }, [7].y = 3 }; _Static_assert(sizeof a == 64, \"\");",
+    "char s[] = \"abc\", t[2][4] = { \"abc\", { \"de\" } }; int n[sizeof s == 4 ? 1 : -1];",
+    "void *f(int x) { return x ? 0 : (void *)0; } int (*g)(void) = 0; void *p = sizeof(int) - sizeof(int);",
+    "void f(int n) { int a[n][n]; int (*p)[n] = a; p[1][2] = sizeof a; }",
+    "int f(void) { __label__ l; void *p = &&l; goto *p; l: return 0; }",
+    "enum e; enum e *p; enum e { A }; enum e x = 1; int *q = 0; unsigned *r = &x;",
+    "void f(void *p) { int *q = p; p = q; const void *r = q; (void)r; (void)(q == p); }",
+    "struct s; struct s *g(void); void f(struct s **p) { *p = g(); }",
+    "#pragma pack(1)\nstruct a { char c; int i; };\n#pragma pack()\nstruct b { char c; int i; };\nint x[sizeof(struct a) == 5 && sizeof(struct b) == 8 ? 1 : -1];",
+    "int f(int); int g(void) { extern int f(int); return f(1) + ({ int f = 1; f; }); }",
+    "static int v[4]; static int *w = v + 2, *x = &v[1]; static long d = (long)v; void f(void) { static int *y = &v[3]; (void)y; }",
+    "void g(int a[static 3], int f(void)); void h(int *a, int (*f)(void)) { g(a, f); }",
+    "typedef int v4 __attribute__((vector_size(16))); v4 f(v4 a, v4 b) { v4 c = a + b; c[1] = 2; return -c * 3; }",
+    "int x; __typeof__(x) *p = &x; __auto_type q = &x; void f(void) { p = q; }",
+]
+
+
+def check(source: str, std: str = "gnu17") -> tuple[c.TranslationUnit, types.TypeInfo]:
+    unit = polycparser.parse(source, std=std, preprocess=False)
+    return unit, types.check(unit)
+
+
+def gcc_lines(gcc: str, source: str) -> set[int]:
+    r = subprocess.run([gcc, "-fsyntax-only", "-std=gnu17", "-x", "c", "-"], input=source, capture_output=True, encoding="utf-8")
+    return {int(m) for m in re.findall(r"^<stdin>:(\d+):\d+: (?:error|warning): ", r.stderr, re.M)}
+
+
+def reports(source: str, **options: t.Any) -> list[str]:
+    warnings: list[polycparser.Diagnostic] = []
+    options = {"types": True, "warnings": warnings, "preprocess": False, "filename": "t.c", **options}
+    try:
+        polycparser.parse(source, **options)
+    except polycparser.CSemanticError as e:
+        warnings += e.diagnostics
+    return [str(d) for d in warnings]
+
+
+def main() -> None:
+    failures: list[str] = []
+    source = DECLS + "void test(void) {\n" + "".join(f"  {e};\n" for e, _ in TYPES) + "}\n"
+    unit, info = check(source)
+    failures += [str(r) for r in info.reports]
+    [body] = [d._0.body for d in unit.decls if isinstance(d, c.FuncDef)]
+    for (e, want), s in zip(TYPES, body):
+        got = str(info.type_of(t.cast(t.Any, s)._0._0))
+        if got != want:
+            failures.append(f"{e}: {got}, not {want}")
+    for snippet, want_reports in REPORTS:
+        try:
+            found = check(snippet)[1].reports
+        except polycparser.CSyntaxError as e:
+            failures.append(f"{snippet!r}: {e}")
+            continue
+        got_reports = [f"{r.severity}[{r.code}]: {r.message}" for r in found]
+        if got_reports != want_reports:
+            failures.append(f"{snippet!r}\n  expected {want_reports}\n  got      {got_reports}")
+    for snippet in GOOD:
+        try:
+            if found := check(snippet)[1].reports:
+                failures.append(f"{snippet!r}: {found}")
+        except polycparser.CSyntaxError as e:
+            failures.append(f"{snippet!r}: {e}")
+    assert not failures, "\n".join(failures)
+    codes = {m[1] for _, rs in REPORTS for r in rs if (m := re.search(r"\[(\w+)\]", r))}
+    assert codes == set(types.CODES), set(types.CODES) - codes
+    assert all(types.is_warning(m[2]) == (m[1] == "warning") for _, rs in REPORTS for r in rs if (m := re.match(r"(\w+)\[(\w+)\]", r)))
+
+    # The options of parse: errors raise, warnings go to the list, and werror and disable take the names and codes
+    bad = "struct s { int a; } x;\nint *p = 1;\nint f(void) { return x.b; }\nvoid g(void) { break; }\n"
+    pointer = "t.c:2:10: warning[PC1052]: initialization of 'int *' from 'int' makes pointer from integer without a cast"
+    member = "t.c:3:22: error[PC1002]: 'struct s' has no member named 'b'"
+    broken = "t.c:4:16: error[PC0801]: break statement not within loop or switch"
+    assert reports(bad) == [pointer, member, broken], reports(bad)
+    assert reports(bad, types=False) == [broken]
+    assert reports(bad, check=False) == [pointer, member]
+    assert reports(bad, disable=["int-conversion"]) == reports(bad, disable=["PC1052"]) == [member, broken]
+    for werror in (True, ["int-conversion"], ["PC1052"]):
+        assert reports(bad, werror=werror)[0] == pointer.replace("warning", "error")
+    try:
+        reports(bad, disable=["no-such-member"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an error was disabled")
+    # Located in the source, and no warnings for system headers
+    header = '# 1 "s.h" 1 3\nstatic int *p = 1;\nstruct s x;\n# 3 "t.c" 2\nint *q = 1;\n'
+    assert reports(header) == [pointer.replace("t.c:2:10", "t.c:3:10"), "s.h:2:10: error[PC1003]: storage size of 'x' isn't known"], reports(header)
+
+    # The types are asked for with a TypeInfo
+    info = polycparser.TypeInfo()
+    unit = polycparser.parse("struct s { char c; int i : 3; int j : 30; long l; } x; long y = 1 + 2L;", preprocess=False, types=info)
+    assert info.unit is unit and info.reports == []
+    init = t.cast(t.Any, unit.decls[1])._0.inits[0].init._0
+    assert info.type_of(init) == types.LONG and str(info.type_of(init._1)) == "int"
+    assert isinstance(info.type_of(c.IntConst("1")), types.Unknown)
+    unit, info = check("struct s { char c; int i : 3; int j : 30; long l; } x; void f(void) { x; }")
+    ty = info.type_of(t.cast(t.Any, unit.decls[1])._0.body[0]._0._0)
+    assert isinstance(ty, types.Record) and types.sizeof(ty) == 16 and types.alignof(ty) == 8
+    assert [(m.name, m.offset, m.bit_offset, m.bits) for m in ty.decl.members or ()] == [("c", 0, 0, None), ("i", 1, 0, 3), ("j", 4, 0, 30), ("l", 8, 0, None)]
+
+    # Dialects: C89 has implicit functions, C23 does not
+    call = "int f(void) { return g(); }"
+    constant = "constexpr struct s { int x; } v = { 1 }; int a[v.x]; void f(int k) { switch (k) case v.x: ; }"
+    assert check(constant, "gnu23")[1].reports == []
+    assert [r.message for r in check(constant + " void g(void) { v.x = 1; }", "gnu23")[1].reports] == ["assignment of read-only member 'x'"]
+    assert [r.severity for r in check(call, "gnu89")[1].reports] == [] and [r.severity for r in check(call, "gnu23")[1].reports] == ["error"]
+
+    # Sources made to take long, or much memory
+    n = 3000
+    for src in (
+        "int x = " + "(" * n + "1" + ")" * n + ";", "int x = " + "1+" * n + "1;", "int f(int); int x(void) { return " + "f(" * n + "1" + ")" * n + "; }",
+        "int " + "*" * n + "x; int " + "*" * n + "x; int y = x;", "int x" + "[1]" * n + "; char x" + "[1]" * n + ";",
+        # A type that takes 2 ** 60 words
+        "typedef int T0(int);" + "".join(f"typedef T{k} *T{k + 1}(T{k} *, T{k} *);" for k in range(60)) + " T60 *a; int b = a; T59 *c = a;",
+        "int a0;" + "".join(f"__typeof__(&a{k}) a{k + 1};" for k in range(n)),
+        "".join(f"struct S{k} {{" for k in range(n)) + "int z;" + "".join(f"}} m{k};" for k in range(n)),
+        "".join(f"struct {{ int a{k}; " for k in range(200)) + "int z;" + "};" * 200,
+        "unsigned long x = 1ul << 99999999999; __int128 y = 1 << (unsigned)-1; int w[1000000000][1000000000][1000000000][100000000];",
+        "int a[] = { [0 ... 2000000000] = 1 }; int b = sizeof a;", "int x = " + "9" * 5000 + "; int y = 0x" + "f" * 100000 + ";",
+        "int x[] = " + "{" * n + "1" + "}" * n + ";",
+    ):
+        types.check(polycparser.parse(src, preprocess=False, check=False))
+
+    if gcc := os.environ.get("POLYCPARSER_GCC"):
+        for snippet, _ in REPORTS:
+            if not gcc_lines(gcc, snippet):
+                print(f"GCC accepts {snippet!r}")
+        for snippet in GOOD:
+            if gcc_lines(gcc, snippet):
+                print(f"GCC reports {snippet!r}")
+    print("test_types: ok")
+
+
+if __name__ == "__main__":
+    main()

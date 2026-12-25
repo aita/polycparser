@@ -21,13 +21,15 @@ pip install polycparser
   with the location of the node, which leads back to the line in the original file, through `#include` and macros.
 * **Semantic checks**: `break` outside a loop, `long long long`, duplicate members, labels that do not exist, ...
   as GCC reports them, each with a code and a name ([Semantic checks](#semantic-checks)).
+* **Types of expressions**, if asked: `types=True` checks calls, assignments, operands, ... as GCC does, and `type_of`
+  tells the type of an expression, `sizeof` and the layout of a struct ([Types](#types)).
 * **Directives as an AST** too: `parse_directives` reads a file's `#if`, `#define`, ... without running them.
 * **Fast**: extension modules that parse a megabyte of C in 0.3 s; the same results without them, in plain Python.
 * **Safe for sources that are not trusted**: files are read only from the directories you allow, and there are limits
   on expansion, output and nesting ([Security](#security)).
 * **No dependencies**, and a command line.
 
-What it does not have: the types of expressions, and writing C from an AST.
+What it does not have: writing C from an AST.
 
 ```python
 import polycparser
@@ -53,6 +55,7 @@ From the command line:
 python -m polycparser -E --std c99 -I include -D DEBUG=1 file.c   # preprocess
 python -m polycparser --compiler cc file.c                          # print the AST
 python -m polycparser --check --compiler cc *.c                     # only errors
+python -m polycparser --check --types --compiler cc *.c             # with the types of expressions
 ```
 
 ## Syntax errors
@@ -196,6 +199,39 @@ where it applies, and [`tests/test_semantics.py`](https://github.com/aita/polycp
 against GCC 13 (`POLYCPARSER_GCC=gcc` compares them again).
 `tools/compare_gcc.py --syntax` compares whole files with `gcc -fsyntax-only`.
 
+## Types
+
+`types=True` (`--types`) also finds the type of every expression, and reports what GCC reports about types: undeclared
+names and members, wrong operands, calls and assignments that do not fit, declarations that conflict, initializers that
+are not constant, ... Errors raise `CSemanticError` and warnings go to `warnings`, with the options of the semantic checks.
+
+```python
+warnings = []
+polycparser.parse_file("hello.c", compiler="cc", types=True, warnings=warnings)
+```
+
+To ask for types afterwards, give a `TypeInfo` instead, or call `types.check` with an AST:
+
+```python
+from polycparser import types
+
+info = polycparser.TypeInfo()
+unit = polycparser.parse("struct s { char c; int n[4]; } x; int *p = &x.n[1];", preprocess=False, types=info)
+init = unit.decls[1]._0.inits[0].init._0
+print(info.type_of(init))                      # int *
+record = info.type_of(init._1._0._0)           # of x: a types.Record
+print(types.sizeof(record))                    # 20
+print([(m.name, m.offset, str(m.type)) for m in record.decl.members])   # [('c', 0, 'char'), ('n', 4, 'int[4]')]
+```
+
+The sizes, the layout of structs (bit-fields, `packed`, `aligned`, `#pragma pack`, ...) and the types of constants are those of
+GCC on x86-64 Linux; there is no option for another target yet. What the checker does not know (the results of most of
+GCC's built-in functions, the layout of an `ms_struct`, ...) has the type `types.Unknown`, about which nothing is reported. It
+does not check everything that GCC does: for example the arguments of built-in functions, the operands of `asm`, jumps into
+the scope of a variable length array, and the arguments of attributes. It reports nothing for Lua and zlib, and errors
+that GCC 13 does not report in 8 of 10,844 files of GCC's own tests. It takes about as long as the parse itself. [`SEMANTICS.md`](https://github.com/aita/polycparser/blob/main/SEMANTICS.md#10-types) lists the
+codes. `tools/compare_types.py` compares types and layouts with GCC's for random expressions and structs.
+
 ## The preprocessor
 
 Everything translation phases 1 to 4 do, as GCC's preprocessor does it:
@@ -305,8 +341,8 @@ Xeon at 2.10 GHz, 4 cores (each program uses one), 16 GiB of memory, Ubuntu 24.0
 | Preprocessor | built in | runs a compiler's | none: directives are in the tree | built in |
 | Reads the system's headers | yes | with replacements ("fake headers") | yes, with errors in places | yes |
 | `typedef` names | tracked | tracked | guessed | tracked |
-| Semantic checks | those without types | few | none | all |
-| Types of expressions | no | no | no | yes |
+| Semantic checks | most of GCC's errors | few | none | all |
+| Types of expressions | yes, for x86-64 Linux | no | no | yes |
 | Goes on after a syntax error | yes | no | yes | yes |
 | Writes C from the AST | no | yes | no | no |
 | Needs a binary | no, faster with it | no | yes | yes |

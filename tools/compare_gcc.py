@@ -122,7 +122,7 @@ def compare(path: str) -> tuple[str, str, str]:
         return path, "diff", f"at token {n}: gcc {a[max(n - 5, 0):n + 5]} ours {b[max(n - 5, 0):n + 5]}"
     if ARGS.parse or ARGS.syntax:
         try:
-            checks = polycparser._Checks(not ARGS.no_check, ARGS.werror, (), None)
+            checks = polycparser._Checks(not ARGS.no_check, ARGS.werror, (), None, types=ARGS.types)
             polycparser._parse_preprocessed(r, r.text, path, std, (), checks)
         except polycparser.CSyntaxError as e:
             if ARGS.syntax and gcc_syntax_errors(gargs, gstd, path):
@@ -160,6 +160,7 @@ def main() -> int:
     ap.add_argument("--parse", action="store_true", help="also parse the output with the C parser")
     ap.add_argument("--syntax", action="store_true", help="compare the parser with gcc -fsyntax-only (implies --parse)")
     ap.add_argument("--no-check", action="store_true", help="parse without the semantic checks")
+    ap.add_argument("--types", action="store_true", help="check the types too (with --parse or --syntax)")
     ap.add_argument("--werror", action="store_true",
                     help="count the warnings of the semantic checks (constant evaluation) as errors")
     ap.add_argument("--testsuite", action="store_true", help="honour the dg-options of GCC tests")
