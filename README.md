@@ -24,7 +24,7 @@ pip install polycparser
 * **Types of expressions**, if asked: `types=True` checks calls, assignments, operands, ... as GCC does, and `type_of`
   tells the type of an expression, `sizeof` and the layout of a struct ([Types](#types)).
 * **Directives as an AST** too: `parse_directives` reads a file's `#if`, `#define`, ... without running them.
-* **Fast**: extension modules that parse a megabyte of C in 0.3 s; the same results without them, in plain Python.
+* **Fast**: extension modules that parse a megabyte of C in 0.2 s; the same results without them, in plain Python.
 * **Safe for sources that are not trusted**: files are read only from the directories you allow, and there are limits
   on expansion, output and nesting ([Security](#security)).
 * **No dependencies**, and a command line.
@@ -158,8 +158,8 @@ file it works). Text that is parsed with `preprocess=False` is taken as the outp
 its linemarkers are trusted.
 
 **A limit on the process is still wise.** Python objects are large: 1 byte of preprocessed source can take
-up to about 350 bytes in the parser (`1,1,1,...`; 700 for each byte of an `#embed`), so source and output within the
-limits can still need gigabytes, and the default limits allow about half a minute of macro expansion. The limits do not
+up to about 300 bytes in the parser (`1+1+1...`; 400 for each byte of an `#embed`), so source and output within the
+limits can still need gigabytes, and the default limits allow several seconds of macro expansion (half a minute without the extension modules). The limits do not
 cover the parser and the semantic checks, whose cost follows from the length of the output. For a service, lower
 the limits to what its sources need, and run polycparser in a process with a limit on memory
 (`ulimit -v`, `RLIMIT_AS`, a container) and on time. On Python 3.10, very deeply nested source can
@@ -289,8 +289,9 @@ the tokens, or that both reject a file:
 ## Speed
 
 The parsers have optional extension modules (the lexer, the parsing loop, the actions and the AST
-classes in C, built with Cython from the `_polypact_c.pyx` and `_polypact_c_pp.pyx` polypact writes). The
-wheels have them. Where there is no wheel, `pip install` builds them, in about 95 s of CPU time and 600 MB of
+classes in C, built with Cython from the `_polypact_c.pyx` and `_polypact_c_pp.pyx` polypact writes, and the
+preprocessor, compiled with the types of `preprocessor.pxd`). The
+wheels have them. Where there is no wheel, `pip install` builds them, in about 125 s of CPU time and 600 MB of
 memory, if there is a C compiler (`POLYCPARSER_NO_CYTHON=1` skips them). The package runs as plain Python without
 them, with the same results. `POLYPACT_NO_SPEEDUPS=1` turns them off at run time.
 
@@ -304,29 +305,30 @@ pycparser, since pycparser cannot read those of the system.
 
 | | parse | parse and visit | memory | |
 |---|---:|---:|---:|---|
-| **polycparser** | 0.15 s | 0.26 s | 50 MiB | with the semantic checks |
-| polycparser, plain Python | 2.06 s | 2.21 s | 49 MiB | with the semantic checks |
-| pycparser 3.12 | 1.92 s | 1.99 s | 44 MiB | plain Python |
-| pycparserext 2026.1 | 1.74 s | 1.81 s | 42 MiB | plain Python; with pycparser 3.11, as it fails with 3.12 |
-| tree-sitter-c 0.24.2 | 0.13 s | 0.17 s | 27 MiB | in C; a tree of the text, with some places marked as errors |
-| libclang 18.1.1 | 0.12 s | 0.71 s | 25 MiB | in C++; all of Clang's analysis, with types |
+| **polycparser** | 0.11 s | 0.21 s | 27 MiB | with the semantic checks |
+| polycparser, plain Python | 1.80 s | 1.92 s | 48 MiB | with the semantic checks |
+| pycparser 3.12 | 1.64 s | 1.70 s | 44 MiB | plain Python |
+| pycparserext 2026.1 | 1.60 s | 1.65 s | 42 MiB | plain Python; with pycparser 3.11, as it fails with 3.12 |
+| tree-sitter-c 0.24.2 | 0.12 s | 0.16 s | 27 MiB | in C; a tree of the text, with some places marked as errors |
+| libclang 18.1.1 | 0.10 s | 0.63 s | 20 MiB | in C++; all of Clang's analysis, with types |
 
 **GNU C with glibc's headers**, 679 KiB, as `gcc -E` gives it:
 
 | | parse | parse and visit | memory | |
 |---|---:|---:|---:|---|
-| **polycparser** | 0.18 s | 0.31 s | 57 MiB | |
-| polycparser, plain Python | 2.42 s | 2.62 s | 56 MiB | |
+| **polycparser** | 0.13 s | 0.24 s | 32 MiB | |
+| polycparser, plain Python | 2.14 s | 2.29 s | 56 MiB | |
 | pycparser, pycparserext | | | | a syntax error in the headers |
-| tree-sitter-c | 0.15 s | 0.19 s | 31 MiB | with some places marked as errors |
-| libclang | 0.13 s | 0.86 s | 25 MiB | 13 errors: `_Float128`, which GCC has and Clang 18 does not |
+| tree-sitter-c | 0.14 s | 0.18 s | 31 MiB | with some places marked as errors |
+| libclang | 0.11 s | 0.73 s | 21 MiB | 13 errors: `_Float128`, which GCC has and Clang 18 does not |
 
 **Preprocessing** the first, without a cache of headers from an earlier run:
 
 | | |
 |---|---:|
-| **polycparser** | 0.82 s |
-| pcpp 1.30 | 1.51 s |
+| **polycparser** | 0.22 s |
+| polycparser, plain Python | 0.66 s |
+| pcpp 1.30 | 1.35 s |
 | `gcc -E` | 0.05 s |
 
 Measured in December 2026 with [`tools/bench.py`](https://github.com/aita/polycparser/blob/main/tools/bench.py), the best of several runs, on a virtual machine: Intel
@@ -355,7 +357,7 @@ PyPI has them. In a checkout:
 ```
 python3 generate.py --install-polypact     # once: the revision of polypact that generate.py names (needs cargo)
 python3 generate.py                        # writes the parsers into src/polycparser
-cythonize -i src/polycparser/_polypact_c.pyx src/polycparser/_polypact_c_pp.pyx    # optional: the extensions
+python3 setup.py build_ext --inplace       # optional: the extensions (needs setuptools, Cython and a C compiler)
 PYTHONPATH=src python3 tests/run.py
 ```
 

@@ -21,9 +21,9 @@ def run(test: str, plain: bool) -> tuple[str, bool, str]:
 
 
 def main() -> int:
-    from polycparser import c, c_pp
+    from polycparser import c, c_pp, preprocessor
 
-    compiled = c._SPEEDUPS is not None and c_pp._SPEEDUPS is not None
+    compiled = c._SPEEDUPS is not None and c_pp._SPEEDUPS is not None and preprocessor.__name__.endswith("_c")
     if not compiled and "--require-extensions" in sys.argv:
         print("the extension modules are missing")
         return 1

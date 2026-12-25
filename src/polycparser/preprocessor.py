@@ -33,6 +33,7 @@ import collections.abc as abc
 import dataclasses
 import functools
 import datetime
+import importlib
 import os
 import re
 import bisect
@@ -146,8 +147,7 @@ class Token:
         self.spelling: str | None = None  # how an identifier with UCNs was written (text decodes them)
 
     def copy(self) -> Token:
-        tk = Token(self.kind, self.text, self.file, self.line, self.col, self.off, self.space,
-                   self.bol, self.hideset, self.from_macro)
+        tk = _token(self.kind, self.text, self.file, self.line, self.col, self.off, self.space, self.bol, self.hideset, self.from_macro)
         tk.spelling = self.spelling
         return tk
 
@@ -155,6 +155,27 @@ class Token:
         return f"Token({self.text!r})"
 
 
+def _token(kind: int, text: str, file: _File, line: int, col: int, off: int, space: bool, bol: bool, hideset: int, from_macro: bool) -> Token:
+    """Token(...), which the extension module makes without a call of Python."""
+    tk: Token = Token.__new__(Token)
+    tk.kind = kind
+    tk.text = text
+    tk.space = space
+    tk.bol = bol
+    tk.file = file
+    tk.line = line
+    tk.col = col
+    tk.off = off
+    tk.hideset = hideset
+    tk.from_macro = from_macro
+    tk.spelling = None
+    return tk
+
+
+# What is a token of its own, whatever is before (but stray characters, as `"`) or after it
+_ALONE = frozenset("(){}[];,?~")
+# Whether this is the extension module, for which going through a text by character is fast
+_COMPILED = __name__ == "polycparser._preprocessor_c"
 _PUNCTUATORS = [
     "%:%:", "...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
     "*=", "/=", "%=", "+=", "-=", "&=", "^=", "|=", "##", "<:", ":>", "<%", "%>", "%:",
@@ -658,12 +679,12 @@ class Preprocessor:
         self.hide: dict[str, int] = {}
         lim = self.limits
         most = sys.maxsize
-        self.max_tokens = most if lim.expansion_tokens is None else lim.expansion_tokens
-        self.max_text = most if lim.output_bytes is None else lim.output_bytes
-        self.max_files = most if lim.included_files is None else lim.included_files
-        self.max_source = most if lim.source_bytes is None else lim.source_bytes
-        self.max_embed = most if lim.embed_bytes is None else lim.embed_bytes
-        self.max_diags = most if lim.diagnostics is None else lim.diagnostics
+        self.max_tokens = most if lim.expansion_tokens is None else min(lim.expansion_tokens, most)
+        self.max_text = most if lim.output_bytes is None else min(lim.output_bytes, most)
+        self.max_files = most if lim.included_files is None else min(lim.included_files, most)
+        self.max_source = most if lim.source_bytes is None else min(lim.source_bytes, most)
+        self.max_embed = most if lim.embed_bytes is None else min(lim.embed_bytes, most)
+        self.max_diags = most if lim.diagnostics is None else min(lim.diagnostics, most)
         self.max_line = self.max_text  # of the line being written, which _end_line counts
         self.n_tokens = self.n_text = self.n_files = self.n_source = self.n_embed = 0
         self.nesting = 0  # of macro arguments being expanded
@@ -1034,16 +1055,11 @@ class Preprocessor:
         The time is linear in the length: where a token regex would look far ahead in vain, again
         and again, another one takes over (see _token_regex)."""
         toks: list[Token] = []
-        append = toks.append
         line_comments = self.line_comments or system
         named = self._named_ucns and "\\N{" in text
         strings = chars = True
         exact = named
-
-        def matcher() -> t.Callable[[str, int], re.Match[str] | None]:
-            return _token_regex(line_comments, *self._re_options, strings, chars, exact).match
-
-        match = matcher()
+        match = self._matcher(line_comments, strings, chars, exact)
         pos = start
         n = len(text)
         line_start = start
@@ -1054,7 +1070,50 @@ class Preprocessor:
         # In C89 and C94, `//` is two `/` tokens; GCC takes it as a comment (and reports an error)
         # outside directives and skipped groups, unless `*` follows (`//* ... */` is `/`)
         cxx = f.cxx_comments if not line_comments else None
+        quick = _COMPILED and not named
         while pos < n:
+            if quick:
+                # The most frequent tokens, without the regex: only what it would take in the same way
+                ch = text[pos]
+                if ch == " ":
+                    pos += 1
+                    space = True
+                    continue
+                if ch == "\n":
+                    pos += 1
+                    line += 1
+                    line_start = pos
+                    bol = space = True
+                    if not (strings and chars):
+                        strings = chars = True
+                        match = self._matcher(line_comments, strings, chars, exact)
+                    continue
+                end = pos + 1
+                kind = -1
+                after = text[end] if end < n else "\n"
+                if "a" <= ch <= "z" or "A" <= ch <= "Z" or ch == "_":
+                    while "a" <= after <= "z" or "A" <= after <= "Z" or after == "_" or "0" <= after <= "9":
+                        end += 1
+                        after = text[end] if end < n else "\n"
+                    if after < "\x7f" and after not in "\"'\\$":
+                        kind = IDENT
+                elif "0" <= ch <= "9":
+                    while "0" <= after <= "9":
+                        end += 1
+                        after = text[end] if end < n else "\n"
+                    if after in " \n,;)]}":
+                        kind = NUMBER
+                elif ch in "(){}[];,?~" or ch in "*=-+&|<>!.^:%#/" and ("a" <= after <= "z" or "A" <= after <= "Z" or after in "_ \n()"):
+                    kind = PUNCT
+                if kind >= 0:
+                    while ci < ncuts and cuts[ci] <= pos:
+                        line += 1
+                        line_start = max(line_start, cuts[ci])
+                        ci += 1
+                    toks.append(_token(kind, text[pos:end], f, line, pos - line_start + 1, pos, space, bol, 0, False))
+                    space = bol = False
+                    pos = end
+                    continue
             m = match(text, pos)
             assert m is not None
             group = m.lastgroup
@@ -1068,15 +1127,15 @@ class Preprocessor:
                 space = True
                 if not (strings and chars):
                     strings = chars = True
-                    match = matcher()
+                    match = self._matcher(line_comments, strings, chars, exact)
             elif group == "raw" or group == "rawbad":
                 tok, end, line, line_start = self._raw_string(text, m, f, line, line_start, space, bol)
-                append(tok)
+                toks.append(tok)
                 space = False
                 bol = False
                 if not (strings and chars) and "\n" in tok.text:
                     strings = chars = True
-                    match = matcher()
+                    match = self._matcher(line_comments, strings, chars, exact)
             elif group == "bc" or group == "lc" or group == "ubc":
                 if group == "ubc":
                     while ci < ncuts and cuts[ci] <= pos:
@@ -1091,7 +1150,7 @@ class Preprocessor:
                     line_start = text.rindex("\n", pos, end) + 1
                     if not (strings and chars):
                         strings = chars = True
-                        match = matcher()
+                        match = self._matcher(line_comments, strings, chars, exact)
                 space = True
             else:
                 while ci < ncuts and cuts[ci] <= pos:
@@ -1104,7 +1163,7 @@ class Preprocessor:
                     if group == "id" and not exact and not spelling.isascii() and _ident_cut(spelling) >= 0:
                         # Characters (not UCNs) that may not be in an identifier end it
                         exact = True
-                        match = matcher()
+                        match = self._matcher(line_comments, strings, chars, exact)
                         m = match(text, pos)
                         assert m is not None
                         group = m.lastgroup
@@ -1124,11 +1183,11 @@ class Preprocessor:
                     # Without its match on the line, all later ones on it (`\"` to this one) have none
                     elif spelling == '"' and strings:
                         strings = False
-                        match = matcher()
+                        match = self._matcher(line_comments, strings, chars, exact)
                     elif spelling == "'" and chars and not text.startswith("'", end):
                         chars = False
-                        match = matcher()
-                tok = Token(_KIND[group], spelling, f, line, pos - line_start + 1, pos, space, bol)  # type: ignore[index]
+                        match = self._matcher(line_comments, strings, chars, exact)
+                tok = _token(_KIND[group], spelling, f, line, pos - line_start + 1, pos, space, bol, 0, False)  # type: ignore[index]
                 if written is not None:
                     tok.spelling = written
                     self._check_ident(written, tok)
@@ -1136,15 +1195,18 @@ class Preprocessor:
                     self._check_ident(spelling, tok)
                 if cxx is not None and spelling == "/" and text.startswith("/", end) and not text.startswith("*", end + 1):
                     cxx.add(pos)
-                append(tok)
+                toks.append(tok)
                 space = False
                 bol = False
             pos = end
         while ci < ncuts:
             line += 1
             ci += 1
-        append(Token(EOF, "", f, line, 1, pos, False, True))
+        toks.append(Token(EOF, "", f, line, 1, pos, False, True))
         return toks
+
+    def _matcher(self, line_comments: bool, strings: bool, chars: bool, exact: bool) -> t.Callable[[str, int], re.Match[str] | None]:
+        return _token_regex(line_comments, *self._re_options, strings, chars, exact).match
 
     @staticmethod
     def _named_ucn_end(text: str, end: int) -> int:
@@ -1425,6 +1487,8 @@ class Preprocessor:
         """Whether a and b written without space between them would lex differently."""
         if not (a.from_macro or b.from_macro) and a.file is b.file and b.off == a.off + len(a.text):
             return False  # adjacent in the source
+        if (b.text in _ALONE and a.kind != OTHER) or a.text in _ALONE:
+            return False
         m = self._re.match(a.text + b.text)
         return m is None or m.end() != len(a.text)
 
@@ -1456,7 +1520,7 @@ class Preprocessor:
             return False
         bit = self.hide.get(name) or self._hide_bit(name, r, tok)
         if m.params is None:
-            body = self._subst(m, None, hidden | bit, tok)
+            body = self._subst(m, None, hidden | bit, tok, False)
             r.push(body)
             return True
         r.next()  # (
@@ -1473,7 +1537,7 @@ class Preprocessor:
         if (len(self.hide) >= 64 and not self.nesting and not tok.hideset and not r.pushed
                 and not any(s.reader.pushed for s in self.sources)):
             self.hide.clear()  # no token that may be expanded has a hide set
-        bit = self.hide[name] = 1 << len(self.hide)
+        bit = self.hide[name] = _ONE << len(self.hide)
         return bit
 
     def _read_args(self, r: _Reader, m: Macro, name_tok: Token) -> tuple[list[list[Token]], Token, bool] | None:
@@ -1544,13 +1608,14 @@ class Preprocessor:
                 continue
             out.append(tok)
 
-    def _subst(self, m: Macro, args: list[list[Token]] | None, hs: int, inv: Token,
-               absent: bool = False) -> list[Token]:
+    def _subst(self, m: Macro, args: list[list[Token]] | None, hs: int, inv: Token, absent: bool) -> list[Token]:
         """The replacement of a macro invocation, before rescanning (absent: the variable
         arguments were left out)."""
         slots = m.slots()
-        if slots is not None:
-            return self._subst_plain(m, slots, args, hs, inv)
+        return self._subst_plain(m, slots, args, hs, inv) if slots is not None else self._subst_operators(m, args, hs, inv, absent)
+
+    def _subst_operators(self, m: Macro, args: list[list[Token]] | None, hs: int, inv: Token, absent: bool) -> list[Token]:
+        """_subst for a body with `#`, `##` or `__VA_OPT__`."""
         params = m.params or []
         expanded: dict[int, list[Token]] = {}
 
@@ -1735,7 +1800,6 @@ class Preprocessor:
                      inv: Token) -> list[Token]:
         """_subst for a body without operators: tokens and fully expanded arguments, copied."""
         result: list[Token] = []
-        add = result.append
         file, line, col = inv.file, inv.line, inv.col
         expanded: dict[int, list[Token]] = {}
         last = union = 0  # the last hide set of an argument's token, and its union with hs
@@ -1743,8 +1807,14 @@ class Preprocessor:
         self.n_tokens += len(slots)
         if hs > _LARGE_SET or self.n_tokens > self.max_tokens:
             self._charge(hs.bit_length() >> 10)
-        for tk, p in zip(m.body, slots, strict=True):
+        for i, tk in enumerate(m.body):
+            p = slots[i]
             if p < 0:
+                if not tk.hideset:
+                    y = _token(tk.kind, tk.text, file, line, col, tk.off, tk.space, False, hs, True)
+                    y.spelling = tk.spelling
+                    result.append(y)
+                    continue
                 src = [tk]
             else:
                 assert args is not None
@@ -1770,9 +1840,9 @@ class Preprocessor:
                     if h > _LARGE_SET:
                         self._charge(h.bit_length() >> 10)
                 # The first token takes the space of the body token it replaces
-                y = Token(x.kind, x.text, file, line, col, x.off, tk.space if first else x.space, False, h, True)
+                y = _token(x.kind, x.text, file, line, col, x.off, tk.space if first else x.space, False, h, True)
                 y.spelling = x.spelling
-                add(y)
+                result.append(y)
                 first = False
         if result:
             result[0].space = inv.space
@@ -2716,6 +2786,8 @@ _MAX_ARGUMENT_NESTING = 400
 _RECURSION_LIMIT = 10_000
 # Hide sets above this count as tokens, by their size
 _LARGE_SET = 1 << 1024
+# 1 as an object of Python: compiled, `1 << len(...)` is an integer of C, with 64 bits
+_ONE = int("1")
 
 
 def _decimal(digits: str) -> int:
@@ -3024,3 +3096,11 @@ class _Eval:
         for x in values:
             v = ((v << 8) | (x & 0xFF)) & 0xFFFFFFFF
         return (v - (1 << 32) if v >> 31 else v), False
+
+
+# The same module, compiled by Cython with the types of preprocessor.pxd (see setup.py), takes the place of this one
+if __name__ == "polycparser.preprocessor" and not os.environ.get("POLYPACT_NO_SPEEDUPS"):
+    try:
+        sys.modules[__name__] = importlib.import_module("polycparser._preprocessor_c")
+    except ImportError:
+        pass

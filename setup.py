@@ -7,6 +7,7 @@ POLYCPARSER_REQUIRE_CYTHON=1, for the wheels, it is an error if they cannot be b
 
 import importlib.util
 import os
+import shutil
 import sys
 
 from setuptools import Extension, setup
@@ -16,6 +17,7 @@ from setuptools.command.sdist import sdist
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.join(HERE, "src", "polycparser")
 EXTENSIONS = ("_polypact_c", "_polypact_c_pp")
+CYTHON = os.path.join("build", "cython", "polycparser")
 GENERATED = ("c.py", "c_pp.py", *(f"{e}.pyx" for e in EXTENSIONS))
 
 
@@ -27,6 +29,15 @@ def ensure_parsers() -> None:
     generate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(generate)
     generate.generate(PKG)
+
+
+def preprocessor() -> str:
+    """The source of _preprocessor_c, the preprocessor as an extension module: preprocessor.py, with its types."""
+    os.makedirs(os.path.join(HERE, CYTHON), exist_ok=True)
+    open(os.path.join(HERE, CYTHON, "__init__.py"), "w").close()
+    for ext in ("py", "pxd"):
+        shutil.copyfile(os.path.join(PKG, f"preprocessor.{ext}"), os.path.join(HERE, CYTHON, f"_preprocessor_c.{ext}"))
+    return os.path.join(CYTHON, "_preprocessor_c.py")
 
 
 def extensions() -> list[Extension]:
@@ -47,7 +58,10 @@ def extensions() -> list[Extension]:
         Extension(f"polycparser.{e}", [f"src/polycparser/{e}.pyx"], extra_compile_args=flags, optional=not required)
         for e in EXTENSIONS
     ]
-    return list(cythonize(exts, language_level=3, quiet=True))
+    pre = Extension("polycparser._preprocessor_c", [preprocessor()], extra_compile_args=flags, optional=not required)
+    # (The types are those of preprocessor.pxd: Python's annotations, such as int, would be others)
+    return [*cythonize(exts, language_level=3, quiet=True),
+            *cythonize([pre], language_level=3, quiet=True, compiler_directives={"annotation_typing": False})]
 
 
 class BuildPy(build_py):
@@ -65,5 +79,5 @@ class SDist(sdist):
 setup(
     cmdclass={"build_py": BuildPy, "sdist": SDist},
     ext_modules=extensions(),
-    options={"build_ext": {"parallel": len(EXTENSIONS)}},
+    options={"build_ext": {"parallel": len(EXTENSIONS) + 1}},
 )
