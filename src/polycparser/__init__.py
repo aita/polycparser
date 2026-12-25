@@ -151,7 +151,7 @@ class _Checks(t.NamedTuple):
     werror: bool | abc.Iterable[str]
     disable: abc.Iterable[str]
     warnings: list[Diagnostic] | None
-    syntax_errors: list[CSyntaxError] | None
+    syntax_errors: list[CSyntaxError] | None = None
 
 
 # With this many syntax errors, a parse that goes on gives up
