@@ -362,6 +362,17 @@ CASES: list[tuple[str, dict[str, list[str]]]] = [
     ('void f(int a, int a);', {
         'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:19: error[PC0416]: redefinition of parameter 'a'"],
     }),
+    ('int ([[gnu::ms_abi]] *f)(int);', {
+        'c89,c99,c11,c17': ['syntax'],
+        'c23,gnu89,gnu99,gnu17,gnu23': ["1:6: error[PC0417]: expected identifier or '(' before '[' token"],
+    }),
+    ('int f(int ([[gnu::unused]] int a));', {
+        'c89,c99,c11,c17': ['syntax'],
+        'c23,gnu89,gnu99,gnu17,gnu23': [],
+    }),
+    ('int (__attribute__((ms_abi)) *f)(int), g(int (__attribute__((ms_abi)) *)(int));', {
+        'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': [],
+    }),
     ('void f(int a, int b) {}', {
         'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': [],
     }),
