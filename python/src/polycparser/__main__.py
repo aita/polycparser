@@ -21,7 +21,7 @@ import typing as t
 
 from . import (
     UNRESTRICTED, CSemanticError, CSyntaxError, Diagnostic, Limits, PreprocessError, c, parse, parse_file, preprocess,
-    preprocess_file, printable,
+    preprocess_file, printable, targets,
 )
 from . import semantics as polycparser_semantics
 from ._safety import AST_DEPTH, recursion_limit
@@ -63,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-D", dest="defines", action="append", default=[], metavar="NAME[=VALUE]")
     ap.add_argument("-U", dest="undefines", action="append", default=[], metavar="NAME")
     ap.add_argument("--compiler", help="take predefined macros and system include directories from this compiler (cc, gcc, clang)")
+    ap.add_argument("--target", choices=sorted(targets.TARGETS), help="the machine and system for the predefined macros and types")
     ap.add_argument("--restrict-includes", action="append", metavar="DIR",
                     help="let the source include and embed only files in this directory (repeatable; the -I and system "
                          "directories must be given too; by default it can read any file)")
@@ -74,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--typedef", action="append", default=[], help="a typedef name declared beforehand")
     ap.add_argument("--check", action="store_true", help="print only errors")
     ap.add_argument("--no-semantics", action="store_true", help="only parse: skip the semantic checks")
-    ap.add_argument("--types", action="store_true", help="check the types of expressions too (for x86-64 Linux)")
+    ap.add_argument("--types", action="store_true", help="check the types of expressions too (for --target, else x86-64 Linux)")
     ap.add_argument("--werror", action="store_true",
                     help="report warnings of the semantic checks as errors (--werror=LIST: only those listed)")
     ap.add_argument("--disable", action="append", default=[], metavar="LIST",
@@ -95,6 +96,8 @@ def main(argv: list[str] | None = None) -> int:
         "embed_dirs": args.embed_dirs, "limits": limits, "line_directives": not args.ignore_line_directives,
         "include_roots": args.restrict_includes if args.restrict_includes is not None else UNRESTRICTED,
     }
+    if args.target is not None:
+        options["target"] = targets.TARGETS[args.target]
     if args.quote_include_dirs:
         options["quote_include_dirs"] = args.quote_include_dirs
     if args.system_include_dirs:

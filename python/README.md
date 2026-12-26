@@ -293,13 +293,40 @@ an integer to a type.
 ### Sizes
 
 The sizes, the layout of structs (bit-fields, `packed`, `aligned`, `#pragma pack`, ...) and the types of constants are those of
-GCC on x86-64 Linux; there is no option for another target yet. What the checker does not know (the results of the
+GCC on x86-64 Linux, or of the `target` ([below](#targets)). What the checker does not know (the results of the
 built-in functions of a processor, the layout of an `ms_struct`, ...) has the type `types.Unknown`, about which nothing is reported.
 It checks the arguments of GCC's built-in functions, the operands of `asm` and the arguments of attributes, but not everything
 about them ([what it does not check](https://github.com/aita/polycparser/blob/main/SEMANTICS.md#not-checked)). It reports nothing
 for Lua and zlib, and in GCC's own tests, of which it takes 11,073 files, one error that neither GCC 13 nor newer versions report: in
 fact the same error at another line, that where the expression begins. It takes about as long as the parse itself. [`SEMANTICS.md`](https://github.com/aita/polycparser/blob/main/SEMANTICS.md#10-types) lists the
 codes. `tools/compare_types.py` compares types and layouts with GCC's for random expressions and structs.
+
+### Targets
+
+`target` says for which machine and system the types are, in one value. It also predefines the macros that tell of them
+(`__wasm__`, `__SIZEOF_LONG__`, `__CHAR_UNSIGNED__`, `__INT64_TYPE__`, `__LDBL_MAX__`, ...), without a C compiler:
+
+```python
+from polycparser import targets
+
+info = polycparser.TypeInfo()
+unit = polycparser.parse_file("hello.c", target=targets.WASM32, types=info, system_include_dirs=["wasi-sysroot/include"])
+info.sizeof(info.symbols["table"].type)        # for this target
+```
+
+| `targets.` | | `long` | pointer | `long double` | `char` | `wchar_t` | bit-fields |
+|---|---|---|---|---|---|---|---|
+| `X86_64_LINUX` | `x86_64-linux` | 64 | 64 | x87 | signed | `int` | GCC |
+| `AARCH64_LINUX` | `aarch64-linux` | 64 | 64 | IEEE 128 | unsigned | `unsigned int` | AAPCS |
+| `AARCH64_MACOS` | `aarch64-macos` | 64 | 64 | 64 | signed | `int` | GCC |
+| `WASM32` | `wasm32` | 32 | 32 | IEEE 128 | signed | `int` | GCC |
+| `X86_64_WINDOWS` | `x86_64-windows` | 32 | 64 | 64 | signed | `unsigned short` | Microsoft |
+
+`dataclasses.replace(targets.WASM32, ...)` makes another one. The include directories are not in it: give `system_include_dirs`.
+Neither are the macros of a compiler, for which headers often look: `defines={"__GNUC__": "13", "__GNUC_MINOR__": "0"}` or
+`{"_MSC_VER": "1943"}` tells them what to take polycparser for. With `compiler`, the macros are those of that compiler.
+The layouts are compared with Clang's for each target, with random structs (`tools/compare_types.py --gcc clang --target wasm32`).
+The semantic checks without types take `long` for 64 bits on all targets when they look at the width of a bit-field.
 
 ## The preprocessor
 
@@ -413,7 +440,7 @@ Xeon at 2.10 GHz, 4 cores (each program uses one), 16 GiB of memory, Ubuntu 24.0
 | Reads the system's headers | yes | with replacements ("fake headers") | yes, with errors in places | yes |
 | `typedef` names | tracked | tracked | guessed | tracked |
 | Semantic checks | most of GCC's errors | few | none | all |
-| Types of expressions | yes, for x86-64 Linux | no | no | yes |
+| Types of expressions | yes, for five targets | no | no | yes |
 | Goes on after a syntax error | yes | no | yes | yes |
 | Writes C from the AST | no | yes | no | no |
 | Needs a binary | no, faster with it | no | yes | yes |

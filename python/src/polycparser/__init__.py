@@ -28,16 +28,18 @@ import re
 import threading
 import typing as t
 
-from . import c, c_pp, preprocessor, semantics, types
+from . import c, c_pp, preprocessor, semantics, targets, types
 from ._safety import AST_DEPTH, UNRESTRICTED, Limits, printable, read_regular, recursion_limit
 from .c import Std, TranslationUnit
 from .preprocessor import Diagnostic, Preprocessed, PreprocessError, Preprocessor, parse_std
+from .targets import Target
 from .types import TypeInfo
 
 __all__ = [
     "UNRESTRICTED", "CSemanticError", "CSyntaxError", "Diagnostic", "Limits", "Preprocessed", "PreprocessError",
-    "Preprocessor", "Std", "TranslationUnit", "TypeInfo", "c", "c_pp", "features", "parse", "parse_directives",
-    "parse_file", "parse_std", "preprocess", "preprocess_file", "preprocessor", "printable", "read_source", "semantics", "types",
+    "Preprocessor", "Std", "Target", "TranslationUnit", "TypeInfo", "c", "c_pp", "features", "parse", "parse_directives",
+    "parse_file", "parse_std", "preprocess", "preprocess_file", "preprocessor", "printable", "read_source", "semantics",
+    "targets", "types",
 ]
 
 
@@ -95,7 +97,7 @@ def _freeze(v: object) -> abc.Hashable:
         return tuple(sorted((k, _freeze(x)) for k, x in v.items()))
     if isinstance(v, (list, tuple)):
         return tuple(_freeze(x) for x in v)
-    if isinstance(v, (str, bytes, int, float, bool, type(None), datetime.datetime, Limits)):
+    if isinstance(v, (str, bytes, int, float, bool, type(None), datetime.datetime, Limits, Target)):
         return v
     raise TypeError
 
@@ -131,7 +133,8 @@ def preprocess(source: str, *, std: str = "gnu17", filename: str = "<stdin>", co
                **options: t.Any) -> Preprocessed:
     """Preprocess C source text. options are those of Preprocessor (include_dirs, defines,
     undefines, system_include_dirs, quote_include_dirs, files, ...). With compiler ("cc",
-    "gcc", "clang"), that compiler's predefined macros and system include directories are used.
+    "gcc", "clang"), that compiler's predefined macros and system include directories are used; with target
+    (of polycparser.targets), those macros that tell of the machine, the system and the types, without a compiler.
 
     The source reads only files in the include directories given here and those of the compiler, and
     those of files: with none of them, no file. include_roots=[...] sets the directories, and
@@ -154,6 +157,7 @@ class _Checks(t.NamedTuple):
     warnings: list[Diagnostic] | None
     syntax_errors: list[CSyntaxError] | None = None
     types: bool | TypeInfo = False
+    target: Target | None = None
 
 
 # With this many syntax errors, a parse that goes on gives up
@@ -220,7 +224,8 @@ def _parse_preprocessed(pre: Preprocessed | None, text: str, filename: str, std:
     typed = None
     if checks.types is not False:
         asked = isinstance(checks.types, TypeInfo)
-        typed = types.check(unit, checks.types if isinstance(checks.types, TypeInfo) else None, conversions=asked)
+        typed = types.check(unit, checks.types if isinstance(checks.types, TypeInfo) else None, conversions=asked,
+                            target=checks.target or targets.X86_64_LINUX)
     if checks.check or typed is not None:
         found = semantics.check(unit, text=text, filename=filename, origin=pre.origin if pre is not None else None,
                                 reports=reports if checks.check else (), werror=checks.werror is True, type_reports=typed.reports if typed is not None else (),
@@ -237,7 +242,7 @@ def parse(source: str, *, std: str = "gnu17", filename: str = "<stdin>", preproc
           compiler: str | None = None, typedefs: abc.Iterable[str] = (), check: bool = True,
           werror: bool | abc.Iterable[str] = False, disable: abc.Iterable[str] = (),
           warnings: list[Diagnostic] | None = None, syntax_errors: list[CSyntaxError] | None = None,
-          types: bool | TypeInfo = False, **options: t.Any) -> TranslationUnit:
+          types: bool | TypeInfo = False, target: Target | None = None, **options: t.Any) -> TranslationUnit:
     """Parse a C translation unit from source text.
 
     With preprocess (the default), the text is preprocessed first (options as for preprocess);
@@ -250,14 +255,18 @@ def parse(source: str, *, std: str = "gnu17", filename: str = "<stdin>", preproc
     With a list for syntax_errors, the parser goes on after a syntax error: the errors (up to 100) are
     appended to it, and the result is the tree of the rest, without the semantic checks. In its place,
     text with an error is c.ErrorDecl or c.BError, and an expression that is not there c.Missing.
-    With types, the types of the expressions are checked too (polycparser.types), as for x86-64 Linux: what they do
-    not allow is reported as by the semantic checks. Give a TypeInfo for types to ask it for the type of an expression later.
+    With types, the types of the expressions are checked too (polycparser.types): what they do
+    not allow is reported as by the semantic checks. Give a TypeInfo for types to ask it for the type of an expression later. target: the machine and
+    system that the types and predefined macros are for (polycparser.targets.WASM32, ...); without one, the types are those of
+    x86-64 Linux and there are no macros of a machine.
     Raises CSyntaxError (CSemanticError for the semantic checks) or PreprocessError. The files that the
     source may read are those of preprocess."""
-    checks = _Checks(check, werror, disable, warnings, syntax_errors, types)
+    checks = _Checks(check, werror, disable, warnings, syntax_errors, types, target)
     if not preprocess:
         return _parse_preprocessed(None, source, filename, std, typedefs, checks)
     options.setdefault("cook_raw_strings", True)
+    if target is not None:
+        options["target"] = target
     pre = _preprocessor(std, compiler, options).preprocess(source, filename)
     return _parse_preprocessed(pre, pre.text, filename, std, typedefs, checks)
 
@@ -265,13 +274,16 @@ def parse(source: str, *, std: str = "gnu17", filename: str = "<stdin>", preproc
 def parse_file(path: str, *, std: str = "gnu17", preprocess: bool = True, compiler: str | None = None,
                typedefs: abc.Iterable[str] = (), check: bool = True, werror: bool | abc.Iterable[str] = False,
                disable: abc.Iterable[str] = (), warnings: list[Diagnostic] | None = None,
-               syntax_errors: list[CSyntaxError] | None = None, types: bool | TypeInfo = False, **options: t.Any) -> TranslationUnit:
+               syntax_errors: list[CSyntaxError] | None = None, types: bool | TypeInfo = False,
+               target: Target | None = None, **options: t.Any) -> TranslationUnit:
     """Parse a C file (see parse). It may include any file, unless include_roots is given: give it for a file that is not trusted. Without
     preprocess, a file that cannot be read raises OSError."""
-    checks = _Checks(check, werror, disable, warnings, syntax_errors, types)
+    checks = _Checks(check, werror, disable, warnings, syntax_errors, types, target)
     if not preprocess:
         return _parse_preprocessed(None, read_source(path), path, std, typedefs, checks)
     options.setdefault("cook_raw_strings", True)
+    if target is not None:
+        options["target"] = target
     pre = _preprocessor(std, compiler, options).preprocess_file(path)
     return _parse_preprocessed(pre, pre.text, path, std, typedefs, checks)
 
