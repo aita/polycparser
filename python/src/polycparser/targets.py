@@ -45,6 +45,10 @@ class Target:
     bit_fields: t.Literal["gcc", "aapcs", "ms"] = "gcc"
     #: The value of a bit-field wider than an int has the declared type, as with Clang; with GCC, a type with its width
     wide_bit_fields: bool = False
+    #: Microsoft's extensions, which the headers of Windows are written in: macros that turn its keywords into those of GNU C
+    #: (__declspec, __int64, __forceinline, __cdecl, __pragma, ...), the suffixes of 1i64 and 1ui64, and struct members that
+    #: are a struct with a name
+    microsoft: bool = False
     #: The alignment that `__attribute__((aligned))` gives, and __BIGGEST_ALIGNMENT__ (0: the same)
     most_aligned: int = 16
     biggest_alignment: int = 0
@@ -105,7 +109,8 @@ class Target:
                 d[f"__{prefix}_{name}__"] = value + end if i < 4 else value
             for name in ("DENORM", "INFINITY", "QUIET_NAN"):
                 d[f"__{prefix}_HAS_{name}__"] = 1
-        return "".join(f"#define {n} {v}\n" for n, v in d.items()) + self.defines + (self.gnu_defines if gnu else "")
+        return "".join(f"#define {n} {v}\n" for n, v in d.items()) + (_MICROSOFT if self.microsoft else "") + self.defines + (
+            self.gnu_defines if gnu else "")
 
     def _integer(self, d: dict[str, object], name: str, ty: IntName) -> None:
         text, size, suffix = _TYPES[ty]
@@ -129,6 +134,38 @@ _FLOATS = {
 def _ones(names: str) -> str:
     return "".join(f"#define {n} 1\n" for n in names.split())
 
+
+#: Microsoft's keywords in GNU C, much as MinGW's headers have them. (On 64-bit machines its compiler ignores the calling
+#: conventions but __vectorcall)
+_MICROSOFT = """\
+#define __declspec(...) __attribute__((__VA_ARGS__))
+#define __cdecl
+#define __stdcall
+#define __fastcall
+#define __thiscall
+#define __vectorcall __attribute__((__vectorcall__))
+#define _cdecl __cdecl
+#define _stdcall __stdcall
+#define _fastcall __fastcall
+#define __int8 char
+#define __int16 short
+#define __int32 int
+#define __int64 long long
+#define _int64 __int64
+#define __forceinline inline __attribute__((__always_inline__))
+#define _inline inline
+#define __unaligned
+#define __ptr32
+#define __ptr64
+#define __sptr
+#define __uptr
+#define __w64
+#define __pragma(...) __polycparser_pragma(__VA_ARGS__)
+#define __polycparser_pragma(...) _Pragma(#__VA_ARGS__)
+#define __assume(x) ((x) ? (void)0 : __builtin_unreachable())
+#define __noop(...) ((void)0)
+#define __debugbreak __builtin_trap
+"""
 
 _LINUX = _ones("__linux__ __linux __gnu_linux__ __unix__ __unix __ELF__") + "#define __USER_LABEL_PREFIX__ \n"
 _X86_64 = _ones("__x86_64__ __x86_64 __amd64__ __amd64 __MMX__ __SSE__ __SSE2__ __SSE_MATH__ __SSE2_MATH__ __FXSR__")
@@ -155,7 +192,7 @@ WASM32: t.Final = Target(
 #: Windows on x86-64, with the ABI of Microsoft's compiler (MinGW's long double is another)
 X86_64_WINDOWS: t.Final = Target(
     "x86_64-windows", long=4, long_double="double", size_t="ullong", ptrdiff_t="llong", wchar_t="ushort", wint_t="ushort", int64_t="llong",
-    intmax_t="llong", int_enums=True, bit_fields="ms", wide_bit_fields=True, va_list="char *",
+    intmax_t="llong", int_enums=True, bit_fields="ms", wide_bit_fields=True, microsoft=True, va_list="char *",
     # (Microsoft's compiler has no __STDC__ unless asked to follow the standard alone)
     defines="#undef __STDC__\n" + _ones("_WIN32 _WIN64 __STDC_NO_THREADS__")
     + "#define _M_X64 100\n#define _M_AMD64 100\n#define _INTEGRAL_MAX_BITS 64\n#define __USER_LABEL_PREFIX__ \n")

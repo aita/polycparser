@@ -639,6 +639,7 @@ class Preprocessor:
         self.defines = defines
         self.undefines = list(undefines)
         self.predefines = predefines if target is None else target.macros(self.gnu) + predefines
+        self.microsoft = target is not None and target.microsoft
         self.files = {os.path.normpath(k): v for k, v in (files or {}).items()}
         self.initial_assertions = list(assertions)
         self.trigraphs = trigraphs if trigraphs is not None else (not self.gnu and self.std != "c23")
@@ -1440,6 +1441,8 @@ class Preprocessor:
             if self.out_col > self.max_line:
                 self._end_line(0)
             return
+        if self.microsoft and tok.kind == NUMBER and ("i" in text or "I" in text):
+            text = _gnu_number(text)
         if tok.kind == STRING and self.cook_raw_strings and text[text.index('"') - 1] == "R":
             text = _cook_raw(text)
         if tok.kind == LINE:
@@ -1538,6 +1541,8 @@ class Preprocessor:
             return True
         args, rparen, absent = got
         body = self._subst(m, args, (hidden & rparen.hideset) | bit, tok, absent)
+        if self.microsoft and name == "__declspec":
+            body = _separated(body)
         r.push(body)
         return True
 
@@ -2505,6 +2510,8 @@ class Preprocessor:
                     OTHER, "", last.file, last.line, last.col + len(last.text))
                 self._error('#pragma dependency expects "FILENAME" or <FILENAME>', where)
             return
+        if self.microsoft and words[:1] in (["warning"], ["prefast"], ["region"], ["endregion"]):
+            return  # (They may stand anywhere, as in the middle of a declaration, and say nothing about the program)
         self._charge_text(sum(len(tk.text) + 1 for tk in rest))
         text = "#pragma " + "".join((" " if i and tk.space else "") + self._cooked(tk) for i, tk in enumerate(rest))
         self._emit(Token(LINE, text.rstrip(), name_tok.file, name_tok.line, 1))
@@ -2611,6 +2618,8 @@ class Preprocessor:
             text = tk.text
             if tk.kind == IDENT:
                 text = "1" if text == "true" and self.std == "c23" else "0"
+            elif tk.kind == NUMBER and self.microsoft:
+                text = _gnu_number(text)
             shown.append(text)
             if not text.isascii():
                 # The parser sees ASCII: anything else is an error, but in a character constant
@@ -2806,6 +2815,24 @@ def _decimal(digits: str) -> int:
     if len(digits) <= 64:
         return int(digits or "0")
     return int(digits[-64:]) + 10 ** 64  # 2**64 divides 10**64
+
+
+def _separated(toks: list[Token]) -> list[Token]:
+    """The attributes of a __declspec, which needs no commas between them, with commas."""
+    out: list[Token] = []
+    depth = 0
+    for i, tok in enumerate(toks):
+        if depth == 2 and tok.kind == IDENT and toks[i - 1].text not in ("(", ","):
+            out.append(Token(PUNCT, ",", tok.file, tok.line, tok.col, from_macro=True))
+        depth += (tok.text == "(") - (tok.text == ")")
+        out.append(tok)
+    return out
+
+
+def _gnu_number(text: str) -> str:
+    """A number, with the suffixes of GNU C for Microsoft's (1i64, 0xffui32)."""
+    m = re.fullmatch(r"(0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)([uU]?)[iI](8|16|32|64)", text)
+    return text if m is None else m[1] + m[2] + ("LL" if m[3] == "64" else "")
 
 
 def _ascii_char(text: str) -> str:

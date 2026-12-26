@@ -1169,6 +1169,8 @@ class _Checker:
         for a in attrs:
             for item in t.cast("c.GnuAttribute | c.StdAttribute", a).items:
                 name = item.name.strip("_")
+                if name == "align" and self.target.microsoft:
+                    name = "aligned"
                 if (item.args is not None or name in _BARE) and id(item) not in self.checked:
                     self.checked.add(id(item))
                     if of_pointer and name == "visibility":
@@ -1461,9 +1463,9 @@ class _Checker:
             return UNKNOWN
         return qualified(Vector(unqualified(ty), t.cast(int, n) // t.cast(int, size)), ty.quals)
 
-    def specifiers(self, specs: t.Iterable[c.Spec], declares: bool = False) -> tuple[Type, set[str], int]:
+    def specifiers(self, specs: t.Iterable[c.Spec], declares: bool = False, leading: t.Iterable[c.Attribute] = ()) -> tuple[Type, set[str], int]:
         """The type of declaration specifiers, their storage classes, and the alignment asked for. declares: there are no
-        declarators, so that `struct s;` declares a new s."""
+        declarators, so that `struct s;` declares a new s. leading: the attributes before them."""
         words: list[str] = []
         ty: Type | None = None
         quals, align, type_align = 0, 0, 0
@@ -1485,7 +1487,12 @@ class _Checker:
                                 ty = dataclasses.replace(ty, align=type_align)
                         case c.StructSpec():
                             waiting, self.waiting = self.waiting, []
-                            ty = self.record(x, declares, self.attributes(_following(specs, i)))
+                            after = self.attributes(_following(specs, i))
+                            if self.target.microsoft and x.fields is not None:
+                                # __declspec(align(16)) before a struct is of the struct
+                                before = [*leading, *(y.attr for y in specs[:i] if isinstance(y, c.SAttr))]
+                                after = self.attributes(_aligning(before)) | after
+                            ty = self.record(x, declares, after)
                             self.waiting = waiting
                         case c.EnumSpec():
                             after = self.attributes(_following(specs, i))
@@ -1598,12 +1605,12 @@ class _Checker:
                 self.directive(f.directive)
                 continue
             f = t.cast(c.Field, f)
-            base, _, align = self.specifiers(f.specs)
+            base, _, align = self.specifiers(f.specs, leading=f.attrs)
             type_align = self.type_align
             fattrs = self.attributes(f.attrs)
             base = self.with_attributes(base, fattrs)
             if not f.declarators:
-                if isinstance(base, Record) and base.decl.tag is None:
+                if isinstance(base, Record) and (base.decl.tag is None or self.target.microsoft and base.decl.members is not None):
                     members.append(Member(None, base, align=align, packed="packed" in fattrs))
                 continue
             for k, fd in enumerate(f.declarators):
@@ -1972,7 +1979,7 @@ class _Checker:
             return
         if not isinstance(d, c.Declaration):
             return
-        base, storage, align = self.specifiers(d.specs, not d.inits)
+        base, storage, align = self.specifiers(d.specs, not d.inits, d.attrs)
         type_align = self.type_align
         attrs = self.attributes(d.attrs)
         if attrs:
@@ -4025,6 +4032,11 @@ def _own(specs: t.Sequence[c.Spec]) -> t.Iterator[c.Attribute]:
         else:
             defined = isinstance(s, c.SType) and (
                 isinstance(s.spec, c.StructSpec) and s.spec.fields is not None or isinstance(s.spec, c.EnumSpec) and s.spec.items is not None)
+
+
+def _aligning(attrs: t.Iterable[c.Attribute]) -> t.Iterator[c.Attribute]:
+    """Those of these attributes that are a __declspec(align(N))."""
+    return (a for a in attrs if any(x.name == "align" for x in t.cast("c.GnuAttribute | c.StdAttribute", a).items))
 
 
 def _following(specs: t.Sequence[c.Spec], i: int) -> t.Iterator[c.Attribute]:
