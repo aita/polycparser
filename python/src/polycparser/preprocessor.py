@@ -404,7 +404,7 @@ _Builtin = abc.Callable[[Token, "_Reader"], "list[Token] | None"]
 
 
 class Macro:
-    __slots__ = ("name", "params", "variadic", "body", "builtin", "file", "line", "index", "_slots")
+    __slots__ = ("name", "params", "variadic", "body", "builtin", "file", "line", "index", "_slots", "_slots_known")
 
     def __init__(self, name: str, params: list[str] | None, variadic: bool, body: list[Token],
                  file: str = "<built-in>", line: int = 0, builtin: _Builtin | None = None) -> None:
@@ -416,12 +416,13 @@ class Macro:
         self.builtin = builtin
         self.file = file
         self.line = line
-        self._slots: list[int] | None | bool = False  # see slots()
+        self._slots: list[int] | None = None  # see slots()
+        self._slots_known = False
 
     def slots(self) -> list[int] | None:
         """For a body without `#`, `##` or `__VA_OPT__` operators, the index of the parameter each
         body token names (-1 for none), so that substitution is a plain copy; else None."""
-        if self._slots is False:
+        if not self._slots_known:
             ops = ("##", "%:%:") if self.params is None else ("##", "%:%:", "#", "%:")
             index = self.index
             slots: list[int] | None = []
@@ -431,8 +432,8 @@ class Macro:
                     break
                 assert slots is not None
                 slots.append(index.get(tk.text, -1) if tk.kind == IDENT else -1)
-            self._slots = slots
-        return self._slots  # type: ignore[return-value]
+            self._slots, self._slots_known = slots, True
+        return self._slots
 
     def definition(self) -> str:
         """The macro as a #define line would give it (without "#define ")."""
@@ -1187,7 +1188,8 @@ class Preprocessor:
                     elif spelling == "'" and chars and not text.startswith("'", end):
                         chars = False
                         match = self._matcher(line_comments, strings, chars, exact)
-                tok = _token(_KIND[group], spelling, f, line, pos - line_start + 1, pos, space, bol, 0, False)  # type: ignore[index]
+                assert group is not None
+                tok = _token(_KIND[group], spelling, f, line, pos - line_start + 1, pos, space, bol, 0, False)
                 if written is not None:
                     tok.spelling = written
                     self._check_ident(written, tok)
