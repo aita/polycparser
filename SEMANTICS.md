@@ -446,10 +446,10 @@ and
 
 - of built-in functions: those of a single processor (`__builtin_ia32_...`), `<tgmath.h>`'s `__builtin_tgmath`, the forms with a
   size at the end (`__atomic_load_4`), and what GCC finds only when it generates code (that `__builtin_return_address` has a constant);
-- of constants: the comma operator in the initializer of a static object, and `static` or `extern` arrays in a function whose
-  size is not constant;
+- of constants: integers calculated with floating constants (`(int)(1.5 * 2)`), and const variables whose initializer is no constant;
 - of `asm`: whether a register or constant can hold the operand, the names of registers, and `asm` outside of functions;
-- of attributes: those of a single processor, those in brackets (`[[gnu::aligned(3)]]`), and whether an attribute can be where it is.
+- of attributes: those of a single processor, those in brackets whose arguments are more than names, numbers and strings (`[[gnu::aligned(1 + 2)]]`), the names of `mode`,
+  attributes before an `asm` label (Clang takes them), and whether an attribute can be where it is.
 
 ## What carries over to C++
 

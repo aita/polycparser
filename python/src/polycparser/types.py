@@ -113,6 +113,7 @@ class Array(Type):
     length: int | None = None
     vla: bool = False
     align: int = dataclasses.field(default=0, compare=False, repr=False)  # if a typedef gives it, or its elements, another
+    varies: bool = dataclasses.field(default=False, compare=False, repr=False)  # vla, and the length is known to be no constant
     weight: int = dataclasses.field(init=False, compare=False, repr=False)  # how many types it is made of
 
     def __post_init__(self) -> None:
@@ -739,7 +740,7 @@ def check(unit: c.TranslationUnit, info: TypeInfo | None = None, *, conversions:
 class _V:
     """What is known of an expression beside its type."""
 
-    __slots__ = ("at", "bits", "expr", "folded", "lv", "nc", "null_ptr", "reg", "ty", "val", "var")
+    __slots__ = ("at", "bits", "expr", "folded", "lv", "nc", "null_ptr", "of_var", "reg", "ty", "val", "var")
 
     def __init__(self, ty: Type, lv: bool = False, val: int | None = None, nc: bool = False) -> None:
         self.ty = ty
@@ -747,6 +748,7 @@ class _V:
         self.val = val  # the value of an integer constant expression
         self.nc = nc  # certainly not constant
         self.var = False  # an lvalue that is, or is in, a variable whose value is not constant
+        self.of_var: bool | None = None  # of `&x`: var of x
         self.null_ptr = False  # (void *)0
         self.folded = False  # val is not that of a constant expression, though GCC knows it
         self.reg = False  # in a register variable
@@ -990,6 +992,7 @@ _ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]+)|([0-7]{1,3})|u([0-9a-fA-F]{4})|U([0-
 _SIMPLE_ESCAPES = {"n": 10, "t": 9, "r": 13, "a": 7, "b": 8, "f": 12, "v": 11, "e": 27, "E": 27}
 #: An escape sequence: its letter, if digits are to follow and do not
 _ESCAPED = re.compile(r"\\(?:(x)(?![0-9a-fA-F])|(u)(?![0-9a-fA-F]{4})|(U)(?![0-9a-fA-F]{8})|.)", re.DOTALL)
+_SURROGATE = re.compile(r"(\\(?:u|U0000)[dD][89a-fA-F][0-9a-fA-F]{2})|\\.", re.DOTALL)
 _COMMON_SUFFIXES = frozenset(("u", "l", "ul", "ull"))
 _INT_SUFFIX = re.compile("[uU]?(?:l|L|ll|LL|wb|WB)?|(?:l|L|ll|LL|wb|WB)[uU]")
 _FLOAT_SUFFIX = re.compile("f|l|w|q|d|bf16|[fd](?:16|32|64|128)x?|d[fdl]")
@@ -1114,6 +1117,7 @@ class _Checker:
         self.listed = 0  # the initializer lists around the one that is read
         self.checked: set[int] = set()  # the attributes whose arguments attribute() has checked
         self.attr_values: dict[int, _V] = {}
+        self.bracketed: dict[int, c.AttrItem] = {}  # those in brackets, with expressions for arguments
         # Those of _OF_FUNCTIONS that wait for the type: name, arguments, their values, location
         self.waiting: list[tuple[str, t.Sequence[c.Expr], list[_V], c.Loc]] = []
         self.exprs: dict[type, t.Callable[[t.Any], _V]] = {
@@ -1195,6 +1199,8 @@ class _Checker:
         out: dict[str, list[t.Any]] = {}
         for a in attrs:
             for item in t.cast("c.GnuAttribute | c.StdAttribute", a).items:
+                if item.prefix is not None and isinstance(item.args, c.AttrTokens) and item.prefix.strip("_") == "gnu":
+                    item = self.in_brackets(item, item.args)  # noqa: PLW2901
                 name = item.name.strip("_")
                 if name == "align" and self.target.microsoft:
                     name = "aligned"
@@ -1206,6 +1212,33 @@ class _Checker:
                 if name in _USED:
                     out[name] = [] if item.args is None else list(item.args.args if isinstance(item.args, c.AttrExprs) else t.cast(c.AttrTokens, item.args).tokens)
         return out
+
+    def in_brackets(self, item: c.AttrItem, args: c.AttrTokens) -> c.AttrItem:
+        """An attribute as `[[gnu::aligned(8)]]` with its arguments as expressions, if each is a name, a number or a string."""
+        known = self.bracketed.get(id(item))
+        if known is not None:
+            return known
+        out: list[c.Expr] = []
+        comma = True
+        for x in args.tokens:
+            if isinstance(x, c.ATok) and x.text == "," and not comma:
+                comma = True
+                continue
+            if not isinstance(x, c.ATok) or not comma:
+                return item
+            if x.text.isidentifier():
+                out.append(c.Ident(x.text, loc=x.loc))
+            elif x.text.isalnum() and x.text[0].isdigit():
+                out.append(c.IntConst(x.text, loc=x.loc))
+            elif x.text[0] == '"':
+                out.append(c.StringLit(c.FrozenList((x.text,)), loc=x.loc))
+            else:
+                return item
+            comma = False
+        if comma:
+            return item
+        made = self.bracketed[id(item)] = c.AttrItem(item.prefix, item.name, c.AttrExprs(c.FrozenList(out), loc=args.loc))
+        return made
 
     def alignment(self, args: list[t.Any]) -> int:
         if not args:
@@ -1997,7 +2030,7 @@ class _Checker:
                 if v.nc or v.var or self.varies(v, reads):
                     self.error("PC1015", s.value.loc, "variably modified type at file scope")
                 return Array(UNKNOWN, None, True)
-            return Array(of, None, True)
+            return Array(of, None, True, varies=self.varies(v, reads))
         return Array(of, None, _is_star(bound))
 
     def adjusted(self, ty: Type) -> Type:
@@ -2186,6 +2219,15 @@ class _Checker:
         if self.old_params:
             ty = self.adjusted(ty)
         external = "Extern" in storage
+        if not at_file and (external or "Static" in storage):
+            of, direct = ty, True
+            while isinstance(of, (Array, Pointer)):
+                if isinstance(of, Array) and of.varies and (external or direct):
+                    self.error("PC1015", loc, f"storage size of '{name}' isn't constant" if direct else
+                               "object with variably modified type must have no linkage")
+                    break
+                direct = direct and isinstance(of, Array)
+                of = of.of if isinstance(of, Array) else of.to
         s = self.declare(name, ty, storage, loc, init is not None or not at_file and not external, node)
         ty = s.ty
         self.modified(name, ty)
@@ -2791,12 +2833,11 @@ class _Checker:
             return v
         v = _V(s.ty, lv=True, val=s.val)
         v.reg = s.reg
-        v.var = s.val is None and not isinstance(s.ty, Unknown) and not (
-            s.ty.quals & CONST and not s.ty.quals & VOLATILE and s.defined)
+        # (GCC knows the value of a const variable by its initializer)
+        known = _quals_of(s.ty) & (CONST | VOLATILE) == CONST and isinstance(s.node, c.InitDeclarator) and s.node.init is not None
+        v.var = s.val is None and not isinstance(s.ty, Unknown) and not known
         # (The address of an automatic variable is no constant either)
         v.nc = (s.auto or s.thread) and isinstance(s.ty, Array)
-        if s.auto:
-            v.var = v.var or s.val is None
         return v
 
     def builtin(self, name: str) -> _V:
@@ -2850,6 +2891,9 @@ class _Checker:
         suffix = m[1] if m else ""
         imaginary = "i" in suffix or "j" in suffix
         suffix = suffix.replace("i", "").replace("j", "")
+        if not hexa and (mixed := re.search("dF|Df|dD|Dd|dL|Dl|bF|Bf", e.text)):
+            self.error("PC1024", e.loc, f"invalid suffix '{e.text[mixed.start():]}' on floating constant")
+            return _BAD
         ty = {"": DOUBLE, "f": FLOAT, "l": self.t.ldouble, "w": self.t.ldouble, "q": self.t.ext_floats["_Float128"], "d": DOUBLE,
               "df": self.t.ext_floats["_Decimal32"], "dd": self.t.ext_floats["_Decimal64"], "dl": self.t.ext_floats["_Decimal128"]}.get(suffix)
         if ty is None and re.fullmatch(r"f[0-9]+x?", suffix):
@@ -2889,6 +2933,9 @@ class _Checker:
                 self.error("PC1024", loc, "'\\x' used with no following hex digits")
             elif (x[2] or x[3]) and not self.c89:
                 self.error("PC1024", loc, f"incomplete universal character name {x[0]}")
+        for x in () if self.c89 else _SURROGATE.finditer(m[4]):
+            if x[1]:
+                self.error("PC1024", loc, f"{x[1]} is not a valid universal character")
 
     def e_CharConst(self, e: c.CharConst) -> _V:
         if "\\" in e.text:
@@ -3081,7 +3128,7 @@ class _Checker:
             return _BAD
         r = _V(a.ty.to, lv=not isinstance(a.ty.to, Function))
         r.nc = a.nc
-        r.var = v.var or not isinstance(v.ty, Array)
+        r.var = v.of_var is not False  # (GCC knows the value of `*&x` if it knows that of x, but not of `*a`)
         return r
 
     def member(self, record: Type, name: str, loc: c.Loc) -> Member | None:
@@ -3618,7 +3665,10 @@ class _Checker:
         while isinstance(s, (c.Member, c.Index)) and not isinstance(s, c.PtrMember):
             s = s.base
         sym = self.lookup(s.name) if isinstance(s, c.Ident) else None
-        return _V(Pointer(x.ty, size), nc=x.nc or sym is not None and (sym.auto or sym.thread) and sym.kind == "variable" and not isinstance(sym.ty, (Pointer, Function)))
+        part = isinstance(o, c.Unary) and _name(o.op) in ("Real", "Imag")
+        r = _V(Pointer(x.ty, size), nc=x.nc or part or sym is not None and (sym.auto or sym.thread) and sym.kind == "variable" and not isinstance(sym.ty, (Pointer, Function)))
+        r.of_var = x.var
+        return r
 
     def measure(self, ty: Type, loc: c.Loc, what: str) -> bool:
         if isinstance(ty, Unknown):
@@ -3964,9 +4014,7 @@ class _Checker:
 
     def e_Comma(self, e: c.Comma) -> _V:
         self.expr(e.left)
-        v = self.value(e.right)
-        r = _V(v.ty, nc=v.nc)
-        return r
+        return _V(self.value(e.right).ty, nc=True)  # (To GCC, not even `(0, 1)` is a constant)
 
     # ------------------------------------------------ Statements
 
