@@ -2256,7 +2256,8 @@ class _Checker:
             what = f"array size missing in '{name}'" if isinstance(ty, Array) and is_complete(ty.of) else f"storage size of '{name}' isn't known"
             self.error("PC1003", loc, what)
             s.ty = UNKNOWN
-        if "Constexpr" in storage and isinstance(init, c.IExpr) and _integral(ty):
+        # (To Microsoft's compiler, a const variable is a constant too)
+        if ("Constexpr" in storage or self.target.microsoft and ty.quals & (CONST | VOLATILE) == CONST) and isinstance(init, c.IExpr) and _integral(ty):
             v = self.values.get(id(init.value))
             s.val = None if v is None else _wrap(ty, v)
         return s
@@ -2430,7 +2431,7 @@ class _Checker:
         if v.val is not None or isinstance(v.ty, (Unknown, Array, Function)):
             return False
         # (C23 has variables that are constants, and members of these)
-        return v.nc or v.lv and v.var or not self.c23 and (v.lv or self.reads != reads)
+        return v.nc or v.lv and v.var or not self.c23 and not self.target.microsoft and (v.lv or self.reads != reads)
 
     def not_static(self, v: _V, e: c.Expr, ty: Type) -> bool:
         """Whether an expression, not converted yet, is certainly no initializer of a static object. (GCC knows the values of const ones)"""
@@ -2664,6 +2665,7 @@ class _Checker:
             r = _V(_bit_field(unqualified(ty), v.bits, self.target.wide_bit_fields), val=v.val, nc=v.nc or v.var)
             self.reads += v.lv
             r.null_ptr = v.null_ptr
+            r.folded = v.folded
         else:
             return v
         e = v.expr
@@ -2832,6 +2834,7 @@ class _Checker:
             v = _V(s.ty)
             return v
         v = _V(s.ty, lv=True, val=s.val)
+        v.folded = s.val is not None and self.target.microsoft
         v.reg = s.reg
         # (GCC knows the value of a const variable by its initializer)
         known = _quals_of(s.ty) & (CONST | VOLATILE) == CONST and isinstance(s.node, c.InitDeclarator) and s.node.init is not None
@@ -3128,7 +3131,7 @@ class _Checker:
             return _BAD
         r = _V(a.ty.to, lv=not isinstance(a.ty.to, Function))
         r.nc = a.nc
-        r.var = v.of_var is not False  # (GCC knows the value of `*&x` if it knows that of x, but not of `*a`)
+        r.var = v.of_var is not False and (not self.target.microsoft or v.var or not isinstance(v.ty, Array))  # (GCC knows the value of `*&x` if it knows that of x, but not of `*a`)
         return r
 
     def member(self, record: Type, name: str, loc: c.Loc) -> Member | None:
@@ -4014,7 +4017,8 @@ class _Checker:
 
     def e_Comma(self, e: c.Comma) -> _V:
         self.expr(e.left)
-        return _V(self.value(e.right).ty, nc=True)  # (To GCC, not even `(0, 1)` is a constant)
+        v = self.value(e.right)
+        return _V(v.ty, nc=v.nc or not self.target.microsoft)  # (To GCC, not even `(0, 1)` is a constant)
 
     # ------------------------------------------------ Statements
 

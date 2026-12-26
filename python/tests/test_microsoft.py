@@ -282,6 +282,19 @@ def test_static_after_extern() -> None:
             raise AssertionError
 
 
+def test_const_variables() -> None:
+    """They are constants, as mtpext.h has them."""
+    info = check("""
+        const unsigned long N = 3; typedef struct { int a[N]; } T; int b[N + 1]; enum { A = N };
+        struct s { int a : N; }; _Static_assert(N == 3 && sizeof(T) == 12 && sizeof(b) == 16, "");
+        void f(int x) { const int k = 2; static int c[k]; switch (x) { case k: ; } }
+        int d = (0, 1); char e = *"abc";
+    """)
+    assert info.symbols["A"].value == 3
+    assert messages("int n = 3; int a[n];") == ["PC1015"] and messages("void f(int n) { static int b[n]; }") == ["PC1015"]
+    assert messages("const int n = 0; int *p = n;") == ["PC1052"]
+
+
 def test_atomics() -> None:
     """The functions that <stdatomic.h> of MSVC is made of."""
     source = """

@@ -330,7 +330,7 @@ Neither are the macros of a compiler, for which headers often look: `defines={"_
 `__declspec` (the same as `__attribute__`; `align` too), `__int8` to `__int64`, `__forceinline`, `__stdcall` and the other
 calling conventions, `__try` with `__except` or `__finally`, `__pragma`, `__assume`, `__noop`, `__FUNCTION__` and `__FUNCSIG__`
 as string literals, `#@x` in macros, the suffixes `i64` and `ui64`, unnamed members of a named struct type, flexible array
-members in unions, and the `__c11_atomic_` functions. The keywords are macros for GNU C, as in the headers of MinGW.
+members in unions, the `__c11_atomic_` functions, and const variables as constants. The keywords are macros for GNU C, as in the headers of MinGW.
 
 `__cdecl`, `__stdcall`, `__fastcall`, `__thiscall`, `__vectorcall`, `__regcall`, `__unaligned`, `__ptr32`, `__ptr64`, `__sptr`,
 `__uptr` and `__w64` are attributes with their names: `int (__stdcall *f)(int)` is `int (__attribute__((__stdcall__)) *f)(int)`,
