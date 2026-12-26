@@ -78,7 +78,7 @@ cdef class _Source:
 cdef class Preprocessor:
     cdef public object include_roots, limits, defines, date, files, roots, _re, _re_options
     cdef public str std, predefines, base_file, marker_flag, date_str, time_str
-    cdef public bint gnu, cache, cook_raw_strings, line_directives, trigraphs, line_comments, elifdef, in_if, _named_ucns
+    cdef public bint gnu, cache, cook_raw_strings, line_directives, microsoft, trigraphs, line_comments, elifdef, in_if, _named_ucns
     cdef public dict _lexed, hide, located, macros, _cache, marker_names, pushed_macros, assertions
     cdef public list quote_dirs, include_dirs, system_dirs, embed_dirs, undefines, initial_assertions
     cdef public list diags, sources, includes, out, origins
