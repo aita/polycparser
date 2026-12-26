@@ -44,6 +44,7 @@ import unicodedata
 
 from . import c_pp
 from ._safety import AST_DEPTH, UNRESTRICTED, IncludeRoots, Limits, Roots, default_roots, read_regular, recursion_limit
+from .targets import Target
 
 # ---------------------------------------------------------------- Dialects
 
@@ -571,7 +572,8 @@ class Preprocessor:
     (-iquote); system_include_dirs: searched last, their files are system headers (-isystem).
     defines: {"NAME": "value"} (None or "" for an empty definition) or ["NAME", "NAME=value",
     "F(x)=x"] as with -D (a bare NAME is defined as 1); undefines: names to #undef (-U), after
-    the predefined macros. predefines: extra `#define` lines run first (from_compiler gives a
+    the predefined macros. target: the machine and system
+    whose macros are predefined (polycparser.targets). predefines: extra `#define` lines run first (from_compiler gives a
     compiler's). files: virtual files, path -> text, looked up before the file system.
     assertions: GNU assertions, as "pred(answer)" (#assert; from_compiler sets system, cpu and
     machine). trigraphs: default on in the ISO modes before C23, as in GCC. date: for __DATE__ and
@@ -605,6 +607,7 @@ class Preprocessor:
         defines: Defines = (),
         undefines: abc.Iterable[str] = (),
         predefines: str = "",
+        target: Target | None = None,
         files: abc.Mapping[str, str | bytes] | None = None,
         assertions: abc.Iterable[str] = (),
         trigraphs: bool | None = None,
@@ -635,7 +638,7 @@ class Preprocessor:
         self.embed_dirs = list(embed_dirs)
         self.defines = defines
         self.undefines = list(undefines)
-        self.predefines = predefines
+        self.predefines = predefines if target is None else target.macros(self.gnu) + predefines
         self.files = {os.path.normpath(k): v for k, v in (files or {}).items()}
         self.initial_assertions = list(assertions)
         self.trigraphs = trigraphs if trigraphs is not None else (not self.gnu and self.std != "c23")
@@ -655,11 +658,13 @@ class Preprocessor:
     @classmethod
     def from_compiler(cls, std: str = "gnu17", compiler: str = "cc", **kwargs: t.Any) -> Preprocessor:
         """A preprocessor with the predefined macros and system include directories of a
-        compiler (GCC or Clang), as `compiler -std=STD` has them (asked once per process)."""
+        compiler (GCC or Clang), as `compiler -std=STD` has them (asked once per process). They are those
+        of the compiler's machine: the macros of a target are not used."""
         defs, dirs, quote, asserts = _compiler_setup(std, compiler)
         kwargs.setdefault("assertions", list(asserts))
         kwargs.setdefault("system_include_dirs", list(dirs))
         kwargs.setdefault("quote_include_dirs", list(quote))
+        kwargs.pop("target", None)
         kwargs["predefines"] = defs + kwargs.get("predefines", "")
         return cls(std, **kwargs)
 
@@ -3089,11 +3094,15 @@ class _Eval:
             bits = {"u": 16, "U": 32, "u8": 8}[prefix]
             return (values[-1] if values else 0) & ((1 << bits) - 1), True
         if prefix == "L":
-            v = (values[-1] if values else 0) & 0xFFFFFFFF
+            wchar = self.pp.macros.get("__WCHAR_TYPE__")  # (of the target; without one, int)
+            words = [tk.text for tk in wchar.body] if wchar is not None else []
+            v = (values[-1] if values else 0) & (0xFFFF if "short" in words else 0xFFFFFFFF)
+            if "unsigned" in words:
+                return v, True
             return (v - (1 << 32) if v >> 31 else v), False
         if len(values) == 1:
             v = values[0] & 0xFF
-            return (v - 256 if v > 127 else v), False
+            return (v - 256 if v > 127 and "__CHAR_UNSIGNED__" not in self.pp.macros else v), False
         v = 0
         for x in values:
             v = ((v << 8) | (x & 0xFF)) & 0xFFFFFFFF

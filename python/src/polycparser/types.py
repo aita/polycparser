@@ -8,8 +8,8 @@
 
     unit = polycparser.parse_file("hello.c", types=True)   # raises CSemanticError for the errors
 
-The types are those of GCC for x86-64 Linux: int has 32 bits, long and pointers 64, long double
-is the x87 format, char is signed. The type of an expression is that before the conversions of its
+The types are those of a target (polycparser.targets), by default of GCC for x86-64 Linux: int has 32 bits, long and
+pointers 64, long double is the x87 format, char is signed. The constants here (LONG, CHAR, ...) are of that one. The type of an expression is that before the conversions of its
 context: the type of an array's name is an Array. TypeInfo.conversions_of has those conversions.
 
 What the checker does not know has the type Unknown, and causes no reports: a builtin function
@@ -26,6 +26,7 @@ import typing as t
 
 from . import _builtins, c
 from ._safety import AST_DEPTH, recursion_limit
+from .targets import Target, X86_64_LINUX
 
 __all__ = [
     "Array", "Complex", "Conversion", "Enum", "EnumDecl", "Floating", "Function", "Integer", "Member", "NullptrT", "Pointer", "Record",
@@ -162,6 +163,8 @@ class RecordDecl:
     align: int = 1
     flexible: bool = False
     transparent: bool = False
+    required: int = 1  # the alignment that Microsoft's compiler does not let #pragma pack take away
+    pointer: int = 8  # the size of pointers of the target
     # The member with each name, or the anonymous one that it is in
     names: dict[str, Member] = dataclasses.field(default_factory=dict, repr=False)
     depth: int = 0  # of anonymous members in anonymous members
@@ -221,8 +224,9 @@ UINT128 = Integer("__int128 unsigned", 128, 16, False, 6)
 FLOAT = Floating("float", 4, 10)
 DOUBLE = Floating("double", 8, 20)
 LDOUBLE = Floating("long double", 16, 30)
-_UNSIGNED = {CHAR: UCHAR, SCHAR: UCHAR, SHORT: USHORT, INT: UINT, LONG: ULONG, LLONG: ULLONG, INT128: UINT128}
-_SIGNED = {v: k for k, v in _UNSIGNED.items() if k is not CHAR}
+_UNSIGNED = {CHAR: UCHAR, SCHAR: UCHAR, SHORT: USHORT, INT: UINT, LONG: ULONG, LLONG: ULLONG, INT128: UINT128,
+             # Of other targets
+             Integer("char", 8, 1, False, 1): UCHAR, Integer("long int", 32, 4, True, 4): Integer("long unsigned int", 32, 4, False, 4)}
 _EXT_FLOATS = {
     "_Float16": Floating("_Float16", 2, 5), "__fp16": Floating("__fp16", 2, 4), "__bf16": Floating("__bf16", 2, 3),
     "_Float32": Floating("_Float32", 4, 11), "_Float32x": Floating("_Float32x", 8, 19), "_Float64": Floating("_Float64", 8, 22),
@@ -307,10 +311,10 @@ def _limited(ty: Type) -> Type:
     return UNKNOWN if _weight(ty) > _MAX_WEIGHT + (len(ty.params or ()) if isinstance(ty, Function) else 0) else ty
 
 
-def _bit_field(ty: Type, bits: int | None) -> Type:
-    """The type of the value of a bit-field, which GCC takes for a type with this width."""
+def _bit_field(ty: Type, bits: int | None, declared: bool) -> Type:
+    """The type of the value of a bit-field, which GCC takes for a type with this width. declared: only if it fits in an int."""
     n = _int_of(ty)
-    if bits is None or not isinstance(n, Integer) or bits == n.bits or n is BOOL:
+    if bits is None or not isinstance(n, Integer) or bits == n.bits or n is BOOL or declared and bits > 32:
         return ty
     return Integer(f"{n.name}:{bits}", bits, n.size, n.signed, n.rank)
 
@@ -327,15 +331,24 @@ def _quals_of(ty: Type) -> int:
     return ty.quals
 
 
-def sizeof(ty: Type) -> int | None:
+def sizeof(ty: Type, target: Target = X86_64_LINUX) -> int | None:
     """The size of a type in bytes; None if it is not complete, not constant or not known. As in GNU C, void and
-    functions have the size 1."""
+    functions have the size 1. target: that of the types (or ask TypeInfo.sizeof)."""
+    return _size(ty, target.pointer)
+
+
+def alignof(ty: Type, target: Target = X86_64_LINUX) -> int | None:
+    """The alignment of a type in bytes; None if it is not known."""
+    return _align(ty, target.pointer, target.bit_int_aligned)
+
+
+def _size(ty: Type, pointer: int) -> int | None:
     if isinstance(ty, (Integer, Floating)):
         return ty.size
     if isinstance(ty, (Pointer, NullptrT)):
-        return 8
+        return pointer
     if isinstance(ty, Array):
-        n = sizeof(ty.of)
+        n = _size(ty.of, pointer)
         return None if n is None or ty.length is None else n * ty.length
     if isinstance(ty, Record):
         return ty.decl.size
@@ -344,15 +357,14 @@ def sizeof(ty: Type) -> int | None:
     if isinstance(ty, Complex):
         return 2 * ty.of.size
     if isinstance(ty, Vector):
-        n = sizeof(ty.of)
+        n = _size(ty.of, pointer)
         return None if n is None else n * ty.length
     if isinstance(ty, (Void, Function)):
         return 1
     return None
 
 
-def alignof(ty: Type) -> int | None:
-    """The alignment of a type in bytes; None if it is not known."""
+def _align(ty: Type, pointer: int, bit_int: int) -> int | None:
     while isinstance(ty, Array):
         if ty.align:
             return ty.align
@@ -361,9 +373,9 @@ def alignof(ty: Type) -> int | None:
         return ty.decl.align if ty.decl.size is not None else None
     if isinstance(ty, Complex):
         ty = ty.of
-    n = sizeof(ty)
+    n = _size(ty, pointer)
     if isinstance(ty, Integer) and n is not None and ty.name.startswith(("_BitInt", "unsigned _BitInt")):
-        return min(n, 8)
+        return min(n, bit_int)
     return n
 
 
@@ -486,7 +498,7 @@ def compatible(a: Type, b: Type) -> bool:
 def _transparent(a: Type, b: Type) -> bool:
     for x, y in ((a, b), (b, a)):
         # (An old extension: also a union without a tag, if the sizes are the same)
-        if isinstance(x, Record) and (x.decl.transparent or x.decl.kind == "union" and x.decl.tag is None and sizeof(x) == sizeof(y)) and any(compatible(unqualified(m.type), unqualified(y)) for m in x.decl.members or ()):
+        if isinstance(x, Record) and (x.decl.transparent or x.decl.kind == "union" and x.decl.tag is None and x.decl.size == _size(y, x.decl.pointer)) and any(compatible(unqualified(m.type), unqualified(y)) for m in x.decl.members or ()):
             return True
     return False
 
@@ -584,11 +596,12 @@ class TypeInfo:
     """The types of a translation unit: the result of check, or what the option `types` of polycparser.parse fills.
 
     unit: the translation unit (None: not checked yet). reports: what the types do not allow. symbols: the names at
-    the end of the file. tags: the structs, unions and enums there. The methods take nodes of the unit (the
+    the end of the file. tags: the structs, unions and enums there. target: what the types are for. The methods take nodes of the unit (the
     objects, not equal ones)."""
 
     def __init__(self) -> None:
         self.unit: c.TranslationUnit | None = None
+        self.target = X86_64_LINUX
         self.reports: list[Report] = []
         self.symbols: dict[str, Symbol] = {}
         self.tags: dict[str, RecordDecl | EnumDecl] = {}
@@ -605,6 +618,13 @@ class TypeInfo:
         """The type of an expression, that a type name names, or that the specifiers of a declaration do. Unknown for one
         that was not looked at, such as an argument of an attribute."""
         return self._types.get(id(node), UNKNOWN)
+
+    def sizeof(self, ty: Type) -> int | None:
+        """The size of a type in bytes, as sizeof."""
+        return sizeof(ty, self.target)
+
+    def alignof(self, ty: Type) -> int | None:
+        return alignof(ty, self.target)
 
     def value_of(self, expr: c.Expr) -> int | None:
         """The value of an expression with an integer type, where it is known when compiling: that of an integer constant
@@ -685,18 +705,20 @@ def is_warning(code: str) -> bool:
     return code > "PC1050"
 
 
-def check(unit: c.TranslationUnit, info: TypeInfo | None = None, *, conversions: bool = True) -> TypeInfo:
+def check(unit: c.TranslationUnit, info: TypeInfo | None = None, *, conversions: bool = True,
+          target: Target = X86_64_LINUX) -> TypeInfo:
     """The types of the expressions of unit, and what they do not allow, in info (by default a new TypeInfo).
     conversions: whether to note what conversions_of tells, which takes a third of the time."""
     info = info if info is not None else TypeInfo()
     with recursion_limit(AST_DEPTH):
-        checker = _Checker(unit, conversions)
+        checker = _Checker(unit, conversions, _table(target))
         checker.run()
     info.unit, info.reports, info._types, info._values = unit, checker.reports, checker.types, checker.values
     info._conversions, info._computed, info._selected = checker.conversions, checker.computed, checker.selected
     info._symbols, info._parameters, info._places = checker.symbols, checker.parameters, checker.places
-    info.symbols = {n: s for n, s in checker.globals.items() if n not in _PREDEFINED}
+    info.symbols = {n: s for n, s in checker.globals.items() if n not in checker.t.predefined}
     info.tags = dict(checker.tags[0])
+    info.target = target
     return info
 
 
@@ -736,57 +758,6 @@ _Names = dict[str, Symbol]
 _Tags = dict[str, RecordDecl | EnumDecl]
 
 
-def _va_list() -> Type:
-    # struct __va_list_tag[1] on x86-64
-    d = RecordDecl("struct", "__va_list_tag", [Member("gp_offset", UINT), Member("fp_offset", UINT, offset=4),
-                   Member("overflow_arg_area", Pointer(VOID), offset=8), Member("reg_save_area", Pointer(VOID), offset=16)], 24, 8)
-    d.names = {m.name: m for m in d.members or () if m.name}
-    return Array(Record(d), 1)
-
-
-_VA_LIST = _va_list()
-_VA_TAG = t.cast(Record, t.cast(Array, _VA_LIST).of).decl
-_PREDEFINED = {"__builtin_va_list": _VA_LIST, "__int128_t": INT128, "__uint128_t": UINT128}
-_WORDS = {"void": VOID, "char": CHAR, "int": INT, "long": LONG, "llong": LLONG, "ulong": ULONG, "ullong": ULLONG, "uint": UINT, "ushort": USHORT,
-          "uchar": UCHAR, "u128": UINT128, "double": DOUBLE, "float": FLOAT, "ldouble": LDOUBLE, "_Bool": BOOL, "va_list": _VA_LIST,
-          "_Decimal32": _EXT_FLOATS["_Decimal32"], "_Decimal64": _EXT_FLOATS["_Decimal64"], "_Decimal128": _EXT_FLOATS["_Decimal128"]}
-_SUFFIXES: dict[str, Type] = {"": DOUBLE, "f": FLOAT, "l": LDOUBLE, "f16b": _EXT_FLOATS["__bf16"], **{
-    f"f{n}": _EXT_FLOATS[f"_Float{n}"] for n in ("16", "32", "64", "128", "32x", "64x")}, **{f"d{n}": _EXT_FLOATS[f"_Decimal{n}"] for n in ("32", "64", "128")}}
-
-
-def _signature_type(text: str, floating: Type) -> Type:
-    """A type as _builtins.py has it; floating: for T."""
-    if "(*)" in text:
-        return Pointer(Function(VOID, None))
-    ty: Type | None = None
-    quals = 0
-    is_complex = False
-    for word in re.findall(r"\w+|\*", text):
-        if word == "*":
-            ty = Pointer(qualified(ty or UNKNOWN, quals))
-            quals = 0
-        elif word in ("const", "volatile"):
-            quals |= CONST if word == "const" else VOLATILE
-        elif word == "_Complex":
-            is_complex = True
-        else:
-            ty = floating if word == "T" else _WORDS[word]
-            if is_complex:
-                ty = Complex(t.cast("Floating | Integer", ty))
-    return qualified(ty or UNKNOWN, quals)
-
-
-def _signature(text: str, floating: Type) -> Function:
-    at = text.index("(")
-    params = re.findall(r"void \(\*\)\(\)|[^,]+", text[at + 1:-1])
-    returns = _signature_type(text[:at], floating)
-    if params == ["?"]:
-        return Function(returns, None)
-    variadic = bool(params) and params[-1].strip() == "..."
-    types = [_signature_type(p, floating) for p in (params[:-1] if variadic else params)]
-    return Function(returns, tuple(Pointer(p.of) if isinstance(p, Array) else p for p in types), variadic)
-
-
 @functools.cache
 def _signatures() -> dict[str, tuple[str, bool, bool]]:
     """The functions of _builtins.py by name: the type, whether it is of a family with suffixes, and whether it is of the library."""
@@ -800,19 +771,144 @@ def _signatures() -> dict[str, tuple[str, bool, bool]]:
     return out
 
 
+_SIGNED_CHARS = {True: CHAR, False: Integer("char", 8, 1, False, 1)}
+_VA_LISTS: dict[str, tuple[str, int, list[tuple[str, Type]]]] = {
+    "x86-64": ("__va_list_tag", 24, [("gp_offset", UINT), ("fp_offset", UINT), ("overflow_arg_area", Pointer(VOID)), ("reg_save_area", Pointer(VOID))]),
+    "aapcs64": ("__va_list", 32, [("__stack", Pointer(VOID)), ("__gr_top", Pointer(VOID)), ("__vr_top", Pointer(VOID)), ("__gr_offs", INT), ("__vr_offs", INT)]),
+}
+
+
+class _Table:
+    """The types of a target."""
+
+    def __init__(self, target: Target) -> None:
+        self.target = target
+        n = target.long
+        self.char = char = _SIGNED_CHARS[target.char_signed]
+        self.long = LONG if n == 8 else Integer("long int", 32, 4, True, 4)
+        self.ulong = ULONG if n == 8 else Integer("long unsigned int", 32, 4, False, 4)
+        size, rank = {"double": (8, 30), "x87": (16, 30), "ieee128": (16, 30)}[target.long_double]
+        self.ldouble = LDOUBLE if size == 16 else Floating("long double", size, rank)
+        names: dict[str, Type] = {"ushort": USHORT, "int": INT, "uint": UINT, "long": self.long, "ulong": self.ulong, "llong": LLONG, "ullong": ULLONG}
+
+        def integer(name: str) -> Integer:
+            return t.cast(Integer, names[name])
+
+        self.size, self.ptrdiff, self.wchar = integer(target.size_t), integer(target.ptrdiff_t), integer(target.wchar_t)
+        int64 = integer(target.int64_t)
+        self.va_list = self._va_list()
+        self.predefined: dict[str, Type] = {"__builtin_va_list": self.va_list, "__int128_t": INT128, "__uint128_t": UINT128}
+        self.ext_floats = dict(_EXT_FLOATS)
+        if "__x86_64__" not in target.defines:
+            del self.ext_floats["__float80"]
+        self.words: dict[str, Type] = names | {
+            "void": VOID, "char": char, "uchar": UCHAR, "u128": UINT128, "double": DOUBLE, "float": FLOAT, "ldouble": self.ldouble, "_Bool": BOOL,
+            "va_list": self.va_list, "size_t": self.size, "uint64": _UNSIGNED[int64] if int64 in _UNSIGNED else ULONG,
+            **{f"_Decimal{k}": _EXT_FLOATS[f"_Decimal{k}"] for k in (32, 64, 128)}}
+        self.suffixes: dict[str, Type] = {
+            "": DOUBLE, "f": FLOAT, "l": self.ldouble, "f16b": _EXT_FLOATS["__bf16"],
+            **{f"f{k}": _EXT_FLOATS[f"_Float{k}"] for k in ("16", "32", "64", "128", "32x", "64x")}, **{f"d{k}": _EXT_FLOATS[f"_Decimal{k}"] for k in (32, 64, 128)}}
+        di = (self.long, self.ulong) if n == 8 else (LLONG, ULLONG)
+        word = (self.ptrdiff, self.size)
+        self.modes: dict[str, tuple[Integer, Integer]] = {
+            "QI": (SCHAR, UCHAR), "HI": (SHORT, USHORT), "SI": (INT, UINT), "DI": di, "TI": (INT128, UINT128), "byte": (SCHAR, UCHAR), "word": word,
+            "pointer": word, "unwind_word": word, "libgcc_cmp_return": word, "libgcc_shift_count": (INT, UINT)}
+        self.float_modes: dict[str, Floating] = {
+            "SF": FLOAT, "DF": DOUBLE, "XF": self.ldouble, "TF": _EXT_FLOATS["_Float128"], "HF": _EXT_FLOATS["_Float16"],
+            "SD": _EXT_FLOATS["_Decimal32"], "DD": _EXT_FLOATS["_Decimal64"], "TD": _EXT_FLOATS["_Decimal128"]}
+        self.complex_modes: dict[str, Floating] = {
+            "SC": FLOAT, "DC": DOUBLE, "XC": self.ldouble, "TC": _EXT_FLOATS["_Float128"], "HC": _EXT_FLOATS["_Float16"]}
+        self.int_specs: dict[tuple[str, ...], Integer] = {}
+        for words, ty in (
+            ("Char", char), ("Char Signed", SCHAR), ("Char Unsigned", UCHAR), ("Bool", BOOL), ("Short", SHORT), ("Short Unsigned", USHORT),
+            ("Int", INT), ("Signed", INT), ("Unsigned", UINT), ("", INT), ("Long", self.long), ("Long Unsigned", self.ulong),
+            ("Long Long", LLONG), ("Long Long Unsigned", ULLONG), ("Int128", INT128), ("Int128 Unsigned", UINT128),
+        ):
+            spec = words.split()
+            for extra in ((), ("Signed",), ("Int",), ("Int", "Signed")):
+                if "Char" not in spec and "Bool" not in spec and not ("Unsigned" in spec and "Signed" in extra) and not (
+                        "Int128" in spec and "Int" in extra) and not any(x in spec for x in extra) or not extra:
+                    self.int_specs.setdefault(tuple(sorted((*spec, *extra))), ty)
+        for q in (1, 2, 3):
+            _UNQUALIFIED.update({dataclasses.replace(x, quals=q): x for x in (char, self.long, self.ulong, self.ldouble)})
+        self._builtins: dict[tuple[str, bool], Function | None] = {}
+
+    def _va_list(self) -> Type:
+        kind = self.target.va_list
+        if kind not in _VA_LISTS:
+            return Pointer(self.char if kind == "char *" else VOID)
+        tag, size, fields = _VA_LISTS[kind]
+        members, at = [], 0
+        for name, ty in fields:
+            members.append(Member(name, ty, offset=at))
+            at += _size(ty, 8) or 0
+        d = RecordDecl("struct", tag, members, size, 8)
+        d.names = {m.name: m for m in members if m.name}
+        return Array(Record(d), 1) if kind == "x86-64" else Record(d)
+
+    def is_va_list(self, ty: Type) -> bool:
+        """Whether an argument of va_arg has the type va_list, or that of a parameter with it."""
+        if isinstance(self.va_list, Array) and isinstance(ty, (Array, Pointer)):
+            return compatible(unqualified(ty.of if isinstance(ty, Array) else ty.to), self.va_list.of)
+        return compatible(unqualified(ty), self.va_list)
+
+    def fitting(self, value: int) -> Integer:
+        """The first type for an enumerator with a value that does not fit in an int."""
+        return next((k for k in (UINT, self.long, self.ulong, LLONG, ULLONG) if _wrap(k, value) == value), ULLONG)
+
+    def _signature_type(self, text: str, floating: Type) -> Type:
+        """A type as _builtins.py has it; floating: for T."""
+        if "(*)" in text:
+            return Pointer(Function(VOID, None))
+        ty: Type | None = None
+        quals = 0
+        is_complex = False
+        for word in re.findall(r"\w+|\*", text):
+            if word == "*":
+                ty = Pointer(qualified(ty or UNKNOWN, quals))
+                quals = 0
+            elif word in ("const", "volatile"):
+                quals |= CONST if word == "const" else VOLATILE
+            elif word == "_Complex":
+                is_complex = True
+            else:
+                ty = floating if word == "T" else self.words[word]
+                if is_complex:
+                    ty = Complex(t.cast("Floating | Integer", ty))
+        return qualified(ty or UNKNOWN, quals)
+
+    def _signature(self, text: str, floating: Type) -> Function:
+        at = text.index("(")
+        params = re.findall(r"void \(\*\)\(\)|[^,]+", text[at + 1:-1])
+        returns = self._signature_type(text[:at], floating)
+        if params == ["?"]:
+            return Function(returns, None)
+        variadic = bool(params) and params[-1].strip() == "..."
+        types = [self._signature_type(p, floating) for p in (params[:-1] if variadic else params)]
+        return Function(returns, tuple(Pointer(p.of) if isinstance(p, Array) else p for p in types), variadic)
+
+    def builtin(self, name: str, library: bool = False) -> Function | None:
+        """The type of the builtin function with a name (after `__builtin_`); library: only if it is one of the library."""
+        if (name, library) not in self._builtins:
+            self._builtins[name, library] = self._find_builtin(name, library)
+        return self._builtins[name, library]
+
+    def _find_builtin(self, name: str, library: bool) -> Function | None:
+        all_ = _signatures()
+        found = all_.get(name)
+        if found is not None and not found[1]:
+            return None if library and not found[2] else self._signature(found[0], DOUBLE)
+        m = _SUFFIXED.match(name)
+        for stem, suffix in ((name, ""), (m[1], m[2]) if m is not None else ("", "")):
+            found = all_.get(stem)
+            if found is not None and found[1]:
+                return None if library and not found[2] else self._signature(found[0], self.suffixes[suffix])
+        return None
+
+
 @functools.cache
-def _builtin(name: str, library: bool = False) -> Function | None:
-    """The type of the builtin function with a name (after `__builtin_`); library: only if it is one of the library."""
-    all_ = _signatures()
-    found = all_.get(name)
-    if found is not None and not found[1]:
-        return None if library and not found[2] else _signature(found[0], DOUBLE)
-    m = _SUFFIXED.match(name)
-    for stem, suffix in ((name, ""), (m[1], m[2]) if m is not None else ("", "")):
-        found = all_.get(stem)
-        if found is not None and found[1]:
-            return None if library and not found[2] else _signature(found[0], _SUFFIXES[suffix])
-    return None
+def _table(target: Target) -> _Table:
+    return _Table(target)
 
 
 _SUFFIXED = re.compile(r"(\w+?)(f16b|f(?:16|32|64|128|32x|64x)|d(?:32|64|128)|f|l)\Z")
@@ -870,27 +966,6 @@ _ATOMICS: dict[str, int] = {
     "__atomic_load_n": 2, "__atomic_store_n": 3, "__atomic_exchange_n": 3, "__atomic_compare_exchange_n": 6,
     "__atomic_load": 3, "__atomic_store": 3, "__atomic_exchange": 4, "__atomic_compare_exchange": 6,
 }
-
-_MODES = {
-    "QI": (SCHAR, UCHAR), "HI": (SHORT, USHORT), "SI": (INT, UINT), "DI": (LONG, ULONG), "TI": (INT128, UINT128),
-    "byte": (SCHAR, UCHAR), "word": (LONG, ULONG), "pointer": (LONG, ULONG), "unwind_word": (LONG, ULONG), "libgcc_cmp_return": (LONG, ULONG),
-    "libgcc_shift_count": (INT, UINT),
-}
-_FLOAT_MODES = {"SF": FLOAT, "DF": DOUBLE, "XF": LDOUBLE, "TF": _EXT_FLOATS["_Float128"], "HF": _EXT_FLOATS["_Float16"],
-                "SD": _EXT_FLOATS["_Decimal32"], "DD": _EXT_FLOATS["_Decimal64"], "TD": _EXT_FLOATS["_Decimal128"]}
-_COMPLEX_MODES = {"SC": FLOAT, "DC": DOUBLE, "XC": LDOUBLE, "TC": _EXT_FLOATS["_Float128"], "HC": _EXT_FLOATS["_Float16"]}
-
-_INT_SPECS: dict[tuple[str, ...], Integer] = {}
-for _words, _ty in (
-    ("Char", CHAR), ("Char Signed", SCHAR), ("Char Unsigned", UCHAR), ("Bool", BOOL),
-    ("Short", SHORT), ("Short Signed", SHORT), ("Short Unsigned", USHORT), ("Int Short", SHORT), ("Int Short Signed", SHORT), ("Int Short Unsigned", USHORT),
-    ("Int", INT), ("Signed", INT), ("Int Signed", INT), ("Unsigned", UINT), ("Int Unsigned", UINT), ("", INT),
-    ("Long", LONG), ("Long Signed", LONG), ("Int Long", LONG), ("Int Long Signed", LONG), ("Long Unsigned", ULONG), ("Int Long Unsigned", ULONG),
-    ("Long Long", LLONG), ("Long Long Signed", LLONG), ("Int Long Long", LLONG), ("Int Long Long Signed", LLONG),
-    ("Long Long Unsigned", ULLONG), ("Int Long Long Unsigned", ULLONG),
-    ("Int128", INT128), ("Int128 Signed", INT128), ("Int128 Unsigned", UINT128),
-):
-    _INT_SPECS[tuple(_words.split())] = _ty
 
 _ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]+)|([0-7]{1,3})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))", re.DOTALL)
 _SIMPLE_ESCAPES = {"n": 10, "t": 9, "r": 13, "a": 7, "b": 8, "f": 12, "v": 11, "e": 27, "E": 27}
@@ -982,8 +1057,10 @@ _OP = {
 
 
 class _Checker:
-    def __init__(self, unit: c.TranslationUnit, noting: bool) -> None:
+    def __init__(self, unit: c.TranslationUnit, noting: bool, table: _Table) -> None:
         self.unit = unit
+        self.t = table
+        self.target = table.target
         self.noting = noting  # of conversions: values know their expression
         self.reports: list[Report] = []
         self.types: dict[int, Type] = {}
@@ -997,7 +1074,7 @@ class _Checker:
         self.symbols: dict[int, Symbol] = {}
         self.parameters: dict[int, tuple[Symbol | None, ...]] = {}
         self.places: dict[int, tuple[Step, ...]] = {}
-        self.globals: _Names = {n: Symbol("typedef", ty, name=n) for n, ty in _PREDEFINED.items()}
+        self.globals: _Names = {n: Symbol("typedef", ty, name=n) for n, ty in self.t.predefined.items()}
         self.names: list[_Names] = [self.globals]
         self.externals: _Names = {}  # the last declaration of each name with linkage, in any scope
         self.tags: list[_Tags] = [{}]
@@ -1022,6 +1099,17 @@ class _Checker:
 
     def warn(self, code: str, loc: c.Loc, message: str) -> None:
         self.reports.append(Report("warning", code, message, loc))
+
+    def sizeof(self, ty: Type) -> int | None:
+        return _size(ty, self.target.pointer)
+
+    def bit_int_size(self, bits: int) -> int:
+        """The size of a _BitInt of more than 32 bits."""
+        unit = self.target.bit_int_aligned if bits > 64 else 8
+        return -(-bits // (8 * unit)) * unit
+
+    def alignof(self, ty: Type) -> int | None:
+        return _align(ty, self.target.pointer, self.target.bit_int_aligned)
 
     # ------------------------------------------------ Scopes
 
@@ -1092,7 +1180,7 @@ class _Checker:
 
     def alignment(self, args: list[t.Any]) -> int:
         if not args:
-            return 16
+            return self.target.most_aligned
         if isinstance(args[0], (c.ATok, c.AGroup)):
             return int(args[0].text) if len(args) == 1 and isinstance(args[0], c.ATok) and args[0].text.isdigit() else 0
         v = self.attr_value(args[0]).val
@@ -1321,15 +1409,15 @@ class _Checker:
             arg = attrs["mode"][0]
             name = (arg.name if isinstance(arg, c.Ident) else arg.text if isinstance(arg, c.ATok) else "").strip("_")
             base = _int_of(unqualified(ty))
-            if isinstance(base, Record) and (name in _MODES or name in _FLOAT_MODES or name in _COMPLEX_MODES):
+            if isinstance(base, Record) and (name in self.t.modes or name in self.t.float_modes or name in self.t.complex_modes):
                 self.error("PC1023", self.loc_of(arg), f"mode '{name}' applied to inappropriate type")
                 ty = UNKNOWN
-            elif name in _MODES and isinstance(base, Integer):
-                ty = qualified(_MODES[name][not base.signed], ty.quals)
-            elif name in _FLOAT_MODES:
-                ty = qualified(_FLOAT_MODES[name], ty.quals)
-            elif name in _COMPLEX_MODES:
-                ty = qualified(Complex(_COMPLEX_MODES[name]), ty.quals)
+            elif name in self.t.modes and isinstance(base, Integer):
+                ty = qualified(self.t.modes[name][not base.signed], ty.quals)
+            elif name in self.t.float_modes:
+                ty = qualified(self.t.float_modes[name], ty.quals)
+            elif name in self.t.complex_modes:
+                ty = qualified(Complex(self.t.complex_modes[name]), ty.quals)
             else:
                 ty = UNKNOWN
         if attrs.get("vector_size"):
@@ -1348,7 +1436,7 @@ class _Checker:
             return dataclasses.replace(ty, of=self.vector(ty.of, v, loc))
         if isinstance(ty, Function):
             return dataclasses.replace(ty, returns=self.vector(ty.returns, v, loc))
-        size, n = sizeof(ty), v.val
+        size, n = self.sizeof(ty), v.val
         wrong = ""
         if isinstance(ty, (Unknown, Enum)) or isinstance(v.ty, Unknown):
             return UNKNOWN
@@ -1417,12 +1505,12 @@ class _Checker:
                         case c.AtomicType(of):
                             ty = qualified(self.type_name(of), ATOMIC)
                         case c.ExtFloat(name):
-                            ty = _EXT_FLOATS.get(name, UNKNOWN)
+                            ty = self.t.ext_floats.get(name, UNKNOWN)
                         case c.BitInt(e):
                             n = self.expr(e).val
                             words.append("BitInt")
                             ty = UNKNOWN if n is None or not 1 <= n <= 65535 else Integer(
-                                f"_BitInt({n})", n, 1 if n <= 8 else 2 if n <= 16 else 4 if n <= 32 else (n + 63) // 64 * 8, True, 3)
+                                f"_BitInt({n})", n, 1 if n <= 8 else 2 if n <= 16 else 4 if n <= 32 else self.bit_int_size(n), True, 3)
                         case c.Void():
                             ty = VOID
                         case c.AutoType():
@@ -1444,7 +1532,7 @@ class _Checker:
                 case c.SStorage(x):
                     storage.add(_name(x))
                 case c.SAlignType(of):
-                    align = max(align, alignof(self.type_name(of)) or 0)
+                    align = max(align, self.alignof(self.type_name(of)) or 0)
                 case c.SAlignExpr(e):
                     v = self.value(e)
                     self.check_alignment(v, e.loc, "PC1015")
@@ -1455,11 +1543,11 @@ class _Checker:
             is_complex = "Complex" in words
             words = sorted(w for w in words if w not in ("Complex", "Imaginary"))
             if "Double" in words or "Float" in words:
-                ty = {("Float",): FLOAT, ("Double",): DOUBLE, ("Double", "Long"): LDOUBLE}.get(tuple(words), UNKNOWN)
+                ty = {("Float",): FLOAT, ("Double",): DOUBLE, ("Double", "Long"): self.t.ldouble}.get(tuple(words), UNKNOWN)
             elif is_complex and not words:
                 ty = DOUBLE
             else:
-                ty = _INT_SPECS.get(tuple(words), UNKNOWN)
+                ty = self.t.int_specs.get(tuple(words), UNKNOWN)
             if is_complex and isinstance(ty, (Floating, Integer)):
                 ty = Complex(ty)
         elif isinstance(ty, Integer) and "BitInt" in words and "Unsigned" in words:
@@ -1482,7 +1570,7 @@ class _Checker:
                 d = scope.get(tag)
                 if d is not None and (kind == "enum") == isinstance(d, EnumDecl) and (isinstance(d, EnumDecl) or d.kind == kind):
                     return d
-        r: RecordDecl | EnumDecl = EnumDecl(tag) if kind == "enum" else RecordDecl(kind, tag)
+        r: RecordDecl | EnumDecl = EnumDecl(tag) if kind == "enum" else RecordDecl(kind, tag, pointer=self.target.pointer)
         if tag is not None:
             self.tags[-1][tag] = r
         return r
@@ -1495,7 +1583,7 @@ class _Checker:
         attrs = {**self.attributes(x.attrs), **after}
         if d.members is not None:
             # A redefinition, which the checks of the grammar report
-            d = RecordDecl(d.kind, d.tag)
+            d = RecordDecl(d.kind, d.tag, pointer=d.pointer)
             if d.tag is not None:
                 self.tags[-1][d.tag] = d
         d.transparent = "transparent_union" in attrs
@@ -1569,12 +1657,14 @@ class _Checker:
         return max(v.val, 0)
 
     def layout(self, d: RecordDecl, members: list[Member], attrs: dict[str, list[t.Any]], known: bool) -> None:
-        """Place the members as GCC does for x86-64 (place_field in its stor-layout.cc). Counts in bits."""
+        """Place the members as GCC does (place_field in its stor-layout.cc). Counts in bits."""
+        if self.target.bit_fields == "ms":
+            self.layout_ms(d, members, attrs, known)
+            return
         packed, pack = "packed" in attrs, self.pack[-1] * 8
         at, end, align = 0, 0, 8  # end: of the largest member of a union
-        names: dict[str, Member] = {}
         for m in members:
-            size, natural, user = sizeof(m.type), 8 * (m.type_align or alignof(m.type) or 1), 8 * m.align
+            size, natural, user = self.sizeof(m.type), 8 * (m.type_align or self.alignof(m.type) or 1), 8 * m.align
             if isinstance(m.type, Array) and m.type.length is None:
                 size = 0 if not m.type.vla else None
             if size is None:
@@ -1597,7 +1687,7 @@ class _Checker:
                 al = min(al, pack)
             if m.bits is None:
                 align = max(align, al)
-            elif m.name is not None:
+            elif m.name is not None or self.target.bit_fields == "aapcs":
                 align = max(align, al, natural if m.bits == 0 else min(natural, pack) if pack else 8 if tight else natural)
             at = -(-at // al) * al
             if m.bits and not whole and not tight and not pack and (at % natural + m.bits + natural - 1) // natural > 8 * size // natural:
@@ -1605,16 +1695,74 @@ class _Checker:
             m.offset, m.bit_offset = at // 8, at % 8
             at += 8 * size if m.bits is None else m.bits
             end = max(end, at)
+        if "aligned" in attrs:
+            align = max(align, 8 * self.alignment(attrs["aligned"]))
+        self.name_members(d, members)
+        d.align = align // 8
+        d.size = -(-end // align) * align // 8 if known else None
+
+    def layout_ms(self, d: RecordDecl, members: list[Member], attrs: dict[str, list[t.Any]], known: bool) -> None:
+        """Place the members as Microsoft's compiler does, and Clang for its ABI (MicrosoftRecordLayoutBuilder). Counts in bytes."""
+        most = 1 if "packed" in attrs else self.pack[-1]
+        at, align, required = 0, 1, 1
+        unit, room = 0, 0  # the size of the integer that the last bit-field is in, and the bits left there
+        for m in members:
+            of = m.type
+            while isinstance(of, Array):
+                of = of.of
+            size, al = self.sizeof(m.type), self.alignof(of) or 1
+            if isinstance(m.type, Array) and m.type.length is None:
+                size = 0 if not m.type.vla else None
+            if size is None:
+                known, size = False, 0
+            user = max(m.align, m.type_align, 1)
+            if m.type_align and isinstance(m.type, Array):
+                al = m.type_align
+            if isinstance(of, Record):
+                user = max(user, of.decl.required)
+            al = max(1 if m.packed else min(al, most) if most else al, user)
+            m.offset = m.bit_offset = 0
+            if m.bits == 0 and not unit:
+                m.offset = 0 if d.kind == "union" else at  # (ignored but after another bit-field)
+                continue
+            if m.bits is None:
+                required = max(required, user)
+            if d.kind == "union":
+                at = max(at, size)
+                if m.bits is None:
+                    align = max(align, al)
+                unit = size if m.bits else 0
+                continue
+            if m.bits and unit == size and m.bits <= room:
+                bit = 8 * size - room
+                m.offset, m.bit_offset = at - size + bit // 8, bit % 8
+                room -= m.bits
+                continue
+            align = max(align, al)
+            m.offset = at = -(-at // al) * al
+            unit = size if m.bits else 0
+            room = 8 * size - (m.bits or 0)
+            if m.bits != 0:
+                at += size
+        if "aligned" in attrs:
+            required = max(required, self.alignment(attrs["aligned"]))
+        align = max(align, required)
+        if "aligned" in attrs:
+            required = align
+        at = -(-at // align) * align
+        self.name_members(d, members)
+        d.align, d.required = align, required
+        d.size = None if not known else at or (align if required >= 4 else 4)
+
+    def name_members(self, d: RecordDecl, members: list[Member]) -> None:
+        d.members, d.names = members, {}
+        for m in members:
             if m.name is not None:
-                names.setdefault(m.name, m)
+                d.names.setdefault(m.name, m)
             elif isinstance(m.type, Record) and m.bits is None:
                 d.depth = max(d.depth, m.type.decl.depth + 1)
                 for k in m.type.decl.names:
-                    names.setdefault(k, m)
-        if "aligned" in attrs:
-            align = max(align, 8 * self.alignment(attrs["aligned"]))
-        d.members, d.names, d.align = members, names, align // 8
-        d.size = -(-end // align) * align // 8 if known else None
+                    d.names.setdefault(k, m)
 
     def enum(self, x: c.EnumSpec, declares: bool, after: dict[str, list[t.Any]]) -> Type:
         d = t.cast(EnumDecl, self.tag(x.tag, "enum", declares or x.items is not None))
@@ -1640,7 +1788,7 @@ class _Checker:
                 if -(1 << 31) <= value < 1 << 31:
                     ty = INT
                 elif item.value is None or not isinstance(ty, Integer):
-                    ty = UINT if 0 <= value < 1 << 32 else LONG if value < 1 << 63 else ULONG
+                    ty = self.t.fitting(value)
             s = Symbol("enumerator", d.underlying if d.fixed and d.underlying else ty, value, item.name, item, self.loc_of(item))
             self.symbols[id(item)] = s
             d.values[item.name] = value
@@ -1648,12 +1796,17 @@ class _Checker:
             self.names[-1][item.name] = s
         mode = after.get("mode") or self.attributes(x.attrs).get("mode")
         if mode and isinstance(mode[0], c.Ident):
-            of = _MODES.get(mode[0].name.strip("_"))
+            of = self.t.modes.get(mode[0].name.strip("_"))
             if of is not None and not any(_wrap(k, low) == low and _wrap(k, high) == high for k in of):
                 self.error("PC1023", mode[0].loc, "specified mode too small for enumerated values")
-        if not d.fixed:
+        if not d.fixed and self.target.int_enums:
+            d.underlying = INT
+            for s in syms:
+                s.ty, s.val = INT, None if s.val is None else _wrap(INT, s.val)
+                d.values[s.name] = s.val
+        elif not d.fixed:
             packed = "packed" in after or "packed" in self.attributes(x.attrs)
-            choices = ((UCHAR, SCHAR, USHORT, SHORT) if packed else ()) + (UINT, INT, ULONG, LONG)
+            choices = ((UCHAR, SCHAR, USHORT, SHORT) if packed else ()) + (UINT, INT, self.t.ulong, self.t.long, ULLONG, LLONG)
             d.underlying = next((k for k in choices if _wrap(k, low) == low and _wrap(k, high) == high), INT128)
             if d.underlying.bits > 32:
                 for s in syms:
@@ -2325,7 +2478,7 @@ class _Checker:
         elif isinstance(ty, Function):
             r = _V(Pointer(ty), nc=v.nc)
         elif v.lv or ty.quals:
-            r = _V(_bit_field(unqualified(ty), v.bits), val=v.val, nc=v.nc or v.var)
+            r = _V(_bit_field(unqualified(ty), v.bits, self.target.wide_bit_fields), val=v.val, nc=v.nc or v.var)
             r.null_ptr = v.null_ptr
         else:
             return v
@@ -2500,9 +2653,9 @@ class _Checker:
         return v
 
     def builtin(self, name: str) -> _V:
-        f = _builtin(name[10:]) if name.startswith("__builtin_") else None
+        f = self.t.builtin(name[10:]) if name.startswith("__builtin_") else None
         if name in ("__FUNCTION__", "__PRETTY_FUNCTION__"):
-            return _V(Array(qualified(CHAR, CONST), None, True), lv=True)
+            return _V(Array(qualified(self.t.char, CONST), None, True), lv=True)
         return _V(f if f is not None else Function(UNKNOWN, None))
 
     def e_IntConst(self, e: c.IntConst) -> _V:
@@ -2519,10 +2672,10 @@ class _Checker:
         unsigned = "u" in suffix
         if "wb" in suffix:
             bits = max(n.bit_length() + (not unsigned), 1 if unsigned else 2)
-            size = 1 if bits <= 8 else 2 if bits <= 16 else 4 if bits <= 32 else (bits + 63) // 64 * 8
+            size = 1 if bits <= 8 else 2 if bits <= 16 else 4 if bits <= 32 else self.bit_int_size(bits)
             return _V(Integer(f"{'unsigned ' if unsigned else ''}_BitInt({bits})", bits, size, not unsigned, 3), val=n)
         longs = suffix.count("l")
-        types = ((INT, UINT), (LONG, ULONG), (LLONG, ULLONG), (INT128, UINT128))[longs:]
+        types = ((INT, UINT), (self.t.long, self.t.ulong), (LLONG, ULLONG), (INT128, UINT128))[longs:]
         decimal = digits[0] != "0" or len(digits) == 1
         for s, u in types:
             if not unsigned and n < 1 << s.bits - 1:
@@ -2544,10 +2697,10 @@ class _Checker:
         suffix = m[1] if m else ""
         imaginary = "i" in suffix or "j" in suffix
         suffix = suffix.replace("i", "").replace("j", "")
-        ty = {"": DOUBLE, "f": FLOAT, "l": LDOUBLE, "w": LDOUBLE, "q": _EXT_FLOATS["_Float128"], "d": DOUBLE,
-              "df": _EXT_FLOATS["_Decimal32"], "dd": _EXT_FLOATS["_Decimal64"], "dl": _EXT_FLOATS["_Decimal128"]}.get(suffix)
+        ty = {"": DOUBLE, "f": FLOAT, "l": self.t.ldouble, "w": self.t.ldouble, "q": self.t.ext_floats["_Float128"], "d": DOUBLE,
+              "df": self.t.ext_floats["_Decimal32"], "dd": self.t.ext_floats["_Decimal64"], "dl": self.t.ext_floats["_Decimal128"]}.get(suffix)
         if ty is None and re.fullmatch(r"f[0-9]+x?", suffix):
-            ty = _EXT_FLOATS.get("_Float" + suffix[1:])
+            ty = self.t.ext_floats.get("_Float" + suffix[1:])
         if ty is None:
             return _BAD
         return _V(Complex(ty) if imaginary else ty)
@@ -2555,8 +2708,8 @@ class _Checker:
     def literal(self, text: str) -> tuple[Integer, list[int]]:
         m = _LITERAL.match(text)
         if m is None:
-            return CHAR, []
-        ty = {"L": INT, "u": USHORT, "U": UINT, "u8": UCHAR if self.c23 else CHAR}.get(m[1], CHAR)
+            return self.t.char, []
+        ty = {"L": self.t.wchar, "u": USHORT, "U": UINT, "u8": UCHAR if self.c23 else self.t.char}.get(m[1], self.t.char)
         body = m[4]
         if m[2]:
             body = body[body.index("(") + 1:body.rindex(")")] if "(" in body else body
@@ -2567,19 +2720,19 @@ class _Checker:
 
     def e_CharConst(self, e: c.CharConst) -> _V:
         ty, units = self.literal(e.text)
-        if ty is CHAR:
+        if ty is self.t.char:
             n = 0
             for u in units:
                 n = n << 8 | u
-            return _V(INT, val=_wrap(INT, n) if len(units) != 1 else _wrap(CHAR, n))
+            return _V(INT, val=_wrap(INT, n) if len(units) != 1 else _wrap(self.t.char, n))
         return _V(ty, val=_wrap(ty, units[-1]) if units else None)
 
     def e_StringLit(self, e: c.StringLit) -> _V:
-        ty = CHAR
+        ty = self.t.char
         n = 0
         for s in e.parts:
             k = self.literal(s)[0]
-            if k is not CHAR:
+            if k is not self.t.char:
                 ty = k
         for s in e.parts:
             m = _LITERAL.match(s)
@@ -2597,7 +2750,7 @@ class _Checker:
         return _V(NULLPTR_T)
 
     def e_FuncName(self, e: c.FuncName) -> _V:
-        return _V(Array(qualified(CHAR, CONST), None, True), lv=True)
+        return _V(Array(qualified(self.t.char, CONST), None, True), lv=True)
 
     def e_Generic(self, e: c.Generic) -> _V:
         control = self.expr(e.control)
@@ -2649,7 +2802,7 @@ class _Checker:
     def e_VaArg(self, e: c.VaArg) -> _V:
         a = self.expr(e.arg).ty
         ty = self.type_name(e.ty)
-        if _known(a) and not (isinstance(a, (Array, Pointer)) and isinstance(of := a.of if isinstance(a, Array) else a.to, Record) and of.decl is _VA_TAG):
+        if _known(a) and not self.t.is_va_list(a):
             self.error("PC1021", e.loc, "first argument to 'va_arg' not of type 'va_list'")
             return _BAD
         if not is_complete(ty) and not isinstance(ty, Array):
@@ -2683,10 +2836,10 @@ class _Checker:
             else:
                 v = self.expr(t.cast(c.OIndex, part).index)
                 of = ty.of if isinstance(ty, Array) else ty.to if isinstance(ty, Pointer) else UNKNOWN
-                size = sizeof(of)
+                size = self.sizeof(of)
                 at = None if at is None or v.val is None or size is None else at + v.val * size
                 ty = of
-        return _V(ULONG, val=at)
+        return _V(self.t.size, val=at)
 
     def e_TypesCompatible(self, e: c.TypesCompatible) -> _V:
         a, b = self.type_name(e.left), self.type_name(e.right)
@@ -2803,13 +2956,13 @@ class _Checker:
             if not name.startswith(("__builtin_", "__sync_", "__atomic_")):
                 before = self.externals.get(name)
                 if before is None and not self.c89 and name not in ("alloca",):
-                    if name.endswith("_chk") and _builtin(name) is not None:
+                    if name.endswith("_chk") and self.t.builtin(name) is not None:
                         pass  # (GCC says nothing)
                     elif self.c23:
                         self.error("PC1001", f.loc, f"implicit declaration of function '{name}'")
                     else:
                         self.warn("PC1051", f.loc, f"implicit declaration of function '{name}'")
-                known = _builtin(name, True)
+                known = self.t.builtin(name, True)
                 s = before or Symbol("variable", known if known is not None and not (compatible(known, _IMPLICIT) and self.old_style_fits(known, _IMPLICIT)) else _IMPLICIT, name=name)
                 s.implicit, s.linked, s.linkage = before is None or before.implicit, True, s.linkage or "external"
                 self.externals[name] = self.names[-1][name] = s
@@ -2830,7 +2983,7 @@ class _Checker:
             self.error("PC1003", e.loc, f"calling {shown} with incomplete return type '{r}'" if name else f"invalid use of undefined type '{r}'")
             return _BAD
         # (GCC folds calls of builtin functions)
-        folded = name is not None and (name.startswith("__") or _builtin(name, True) is not None and not any(v.nc for v in args))
+        folded = name is not None and (name.startswith("__") or self.t.builtin(name, True) is not None and not any(v.nc for v in args))
         return _V(r, nc=not folded and not isinstance(r, Unknown))
 
     def arguments(self, e: c.Call, name: str, f: Function) -> list[_V]:
@@ -2867,22 +3020,22 @@ class _Checker:
             return None
         short = name[10:]
         if short in ("expect", "expect_with_probability") and e.args:
-            f = _builtin(short)
+            f = self.t.builtin(short)
             v = self.arguments(e, name, t.cast(Function, f))[0]
-            return _V(LONG, val=v.val if _integral(v.ty) else None, nc=v.nc)
+            return _V(self.t.long, val=v.val if _integral(v.ty) else None, nc=v.nc)
         if short == "has_attribute" and e.args:
             self.expr(e.args[0])
             return _V(BOOL)
         if short in ("shuffle", "shufflevector"):
             return self.shuffle(short, e)
         if short == "alloca_with_align" and len(e.args) == 2:
-            f = _builtin(short)
+            f = self.t.builtin(short)
             v = self.arguments(e, name, t.cast(Function, f))[1]
             if v.val is not None and (v.val & v.val - 1 or not 8 <= v.val <= 1 << 31) or v.val is None and (v.nc or isinstance(v.ty, Floating)):
                 self.error("PC1021", e.args[1].loc, f"second argument to function '{name}' must be a constant integer power of 2 between '8' and '2147483648' bits")
             return _V(Pointer(VOID))
         if short == "va_start":
-            f = _builtin(short)
+            f = self.t.builtin(short)
             self.arguments(e, name, t.cast(Function, f))
             if self.fn is not None and not self.fn.variadic:
                 self.error("PC1021", e.loc, "'va_start' used in function with fixed arguments")
@@ -2970,7 +3123,7 @@ class _Checker:
         elif short == "assume_aligned":
             if len(tys) == 3 and not _integral(tys[2]):
                 self.error("PC1021", e.args[2].loc, f"non-integer argument 3 {to}")
-            f = _builtin(short)
+            f = self.t.builtin(short)
             for i, param in enumerate(t.cast("tuple[Type, ...]", t.cast(Function, f).params)):
                 self.assign(param, vs[i], e.args[i].loc, f"passing argument {i + 1} of '{name}'", "", f"incompatible type for argument {i + 1} of '{name}'")
         elif len(tys) == 6:
@@ -3028,7 +3181,7 @@ class _Checker:
                 return wrong(f"'{name}' argument vectors must be of the same type")
             if a.length != mask.length:
                 return wrong(f"'{name}' number of elements of the argument vector(s) and the mask vector should be the same")
-            if sizeof(a.of) != sizeof(mask.of):
+            if self.sizeof(a.of) != self.sizeof(mask.of):
                 return wrong(f"'{name}' argument vector(s) inner type must have the same size as inner type of the mask")
             return _V(a)
         if not isinstance(a, Vector) or not isinstance(b, Vector):
@@ -3046,7 +3199,7 @@ class _Checker:
 
     def atomic(self, name: str, e: c.Call) -> _V:
         """A call of one of the generic __sync_* and __atomic_* (sync_resolve_size, get_atomic_generic_size of GCC)."""
-        f = _builtin(name)
+        f = self.t.builtin(name)
         if f is not None:
             self.arguments(e, name, f)
             return _V(f.returns, nc=isinstance(f.returns, Void))
@@ -3074,7 +3227,7 @@ class _Checker:
             return _V(returns)
         fetch = not any(k in name for k in ("exchange", "load", "store", "bool_compare", "lock_"))
         if of is None or not (_integral(of) or isinstance(of, Pointer)) or not is_complete(of) or fetch and unqualified(of) == BOOL or (
-                sizeof(of) not in (1, 2, 4, 8, 16) and not (isinstance(of, Integer) and "_BitInt" in of.name)):
+                self.sizeof(of) not in (1, 2, 4, 8, 16) and not (isinstance(of, Integer) and "_BitInt" in of.name)):
             self.error("PC1021", e.args[0].loc, f"operand type '{ty}' is incompatible with argument 1 of '{name}'")
             return _V(returns)
         if len(vs) < n:
@@ -3092,7 +3245,7 @@ class _Checker:
             return wrong(0, "be a non-void pointer type")
         if not is_complete(first.to):
             return wrong(0, "be a pointer to a complete type")
-        size = sizeof(first.to)
+        size = self.sizeof(first.to)
         if size is None:
             return
         if size == 0:
@@ -3105,7 +3258,7 @@ class _Checker:
                 return wrong(i, "be a pointer type")
             if isinstance(ty.to, Function):
                 return wrong(i, "not be a pointer to a function")
-            other = sizeof(ty.to) if is_complete(ty.to) and not isinstance(ty.to, Void) else 0
+            other = self.sizeof(ty.to) if is_complete(ty.to) and not isinstance(ty.to, Void) else 0
             if other is not None and other != size:
                 self.error("PC1021", e.args[i].loc, f"size mismatch in argument {i + 1} of '{name}'")
                 return
@@ -3195,7 +3348,7 @@ class _Checker:
                 self.error("PC1004", e.loc, f"wrong type argument to __{op.lower()}__")
                 return _BAD
             if not isinstance(ty, Complex) and op == "Imag":
-                return _V(promoted(_bit_field(ty, x.bits)) if x.bits is not None else ty, nc=x.nc)
+                return _V(promoted(_bit_field(ty, x.bits, self.target.wide_bit_fields)) if x.bits is not None else ty, nc=x.nc)
             v = _V(qualified(ty.of if isinstance(ty, Complex) else ty, x.ty.quals), lv=x.lv, nc=x.nc)
             v.var, v.bits = x.var, x.bits
             return v
@@ -3259,30 +3412,30 @@ class _Checker:
         if v.bits is not None:
             self.error("PC1017", e.loc, "'sizeof' applied to a bit-field")
         elif self.measure(v.ty, e.loc, "sizeof"):
-            return _V(ULONG, val=sizeof(v.ty), nc=isinstance(v.ty, Array) and _is_vla(v.ty) and not isinstance(e.arg, c.FuncName))
-        return _V(ULONG)
+            return _V(self.t.size, val=self.sizeof(v.ty), nc=isinstance(v.ty, Array) and _is_vla(v.ty) and not isinstance(e.arg, c.FuncName))
+        return _V(self.t.size)
 
     def e_SizeofType(self, e: c.SizeofType) -> _V:
         ty = self.type_name(e.ty)
         if self.measure(ty, e.loc, "sizeof"):
-            return _V(ULONG, val=sizeof(ty), nc=_is_vla(ty))
-        return _V(ULONG)
+            return _V(self.t.size, val=self.sizeof(ty), nc=_is_vla(ty))
+        return _V(self.t.size)
 
     def e_AlignofType(self, e: c.AlignofType) -> _V:
         ty = self.type_name(e.ty)
         if self.type_align and e.ty.decl is None:
-            return _V(ULONG, val=self.type_align)
+            return _V(self.t.size, val=self.type_align)
         of = ty
         while isinstance(of, Array):
             of = of.of
-        return _V(ULONG, val=alignof(ty) if self.measure(of, e.loc, "__alignof__") else None)
+        return _V(self.t.size, val=self.alignof(ty) if self.measure(of, e.loc, "__alignof__") else None)
 
     def e_AlignofExpr(self, e: c.AlignofExpr) -> _V:
         v = self.expr(e.arg)
         if v.bits is not None:
             self.error("PC1017", e.loc, "'__alignof__' applied to a bit-field")
         # (A variable or member can be aligned more than its type)
-        return _V(ULONG)
+        return _V(self.t.size)
 
     def e_Cast(self, e: c.Cast) -> _V:
         ty = self.type_name(e.ty)
@@ -3315,8 +3468,8 @@ class _Checker:
                 self.error("PC1012", loc, "conversion to non-scalar type requested")
             return _BAD
         if isinstance(to, Vector) or isinstance(a, Vector):
-            size = sizeof(to)
-            if size is not None and size != sizeof(a) or isinstance(a, (Record, Floating)) or isinstance(to, Floating):
+            size = self.sizeof(to)
+            if size is not None and size != self.sizeof(a) or isinstance(a, (Record, Floating)) or isinstance(to, Floating):
                 self.error("PC1012", loc, f"cannot convert a value of type '{a}' to vector type '{to}'" if isinstance(to, Vector) else
                            f"cannot convert a vector of type '{a}' to type '{to}'")
                 return _BAD
@@ -3389,12 +3542,12 @@ class _Checker:
             return _V(ptr, nc=nc)
         if op == "Sub" and isinstance(p, Pointer) and isinstance(q, Pointer):
             if isinstance(p.to, Unknown) or isinstance(q.to, Unknown):
-                return _V(LONG)
+                return _V(self.t.ptrdiff)
             if not compatible(unqualified(p.to), unqualified(q.to)):
                 return self.invalid(op, p, q, loc)
             if not isinstance(p.to, (Void, Function)) and not is_complete(p.to):
                 self.error("PC1003", loc, "arithmetic on pointer to an incomplete type")
-            return _V(LONG)  # (GCC folds the difference of two pointers into one variable)
+            return _V(self.t.ptrdiff)  # (GCC folds the difference of two pointers into one variable)
         return self.invalid(op, p, q, loc)
 
     def floats_fit(self, p: Type, q: Type) -> bool:
@@ -3433,7 +3586,7 @@ class _Checker:
     def vectors(self, op: str, a: _V, b: _V, loc: c.Loc) -> _V:
         p, q = a.ty, b.ty
         if isinstance(p, Vector) and isinstance(q, Vector):
-            if p.length != q.length or sizeof(p) != sizeof(q):
+            if p.length != q.length or self.sizeof(p) != self.sizeof(q):
                 return self.invalid(op, p, q, loc)
         elif not _arith(q if isinstance(p, Vector) else p):
             return self.invalid(op, p, q, loc)
@@ -3763,7 +3916,7 @@ class _Checker:
         while not v.lv and isinstance(e, c.Cast):
             inner = e.arg
             ty = self.types.get(id(inner))
-            if ty is None or isinstance(ty, Unknown) or sizeof(ty) != sizeof(v.ty) or isinstance(ty, Floating) != isinstance(v.ty, Floating):
+            if ty is None or isinstance(ty, Unknown) or self.sizeof(ty) != self.sizeof(v.ty) or isinstance(ty, Floating) != isinstance(v.ty, Floating):
                 break
             before = len(self.reports)
             v, e = self.expr(inner), inner
