@@ -39,7 +39,9 @@ cdef class Macro:
     cdef public list params, body
     cdef public bint variadic
     cdef public dict index
-    cdef public object builtin, _slots
+    cdef public object builtin
+    cdef public list _slots
+    cdef public bint _slots_known
     cdef public Py_ssize_t line
 
     @cython.locals(tk=Token)
