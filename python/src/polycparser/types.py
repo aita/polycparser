@@ -1858,7 +1858,10 @@ class _Checker:
                         return name, ty
                     case c.DAbstract():
                         return None, ty
-                    case c.DParen(inner):
+                    case c.DParen(inner, attrs_):
+                        found = self.attributes(attrs_)
+                        if found:
+                            ty = self.with_attributes(ty, found)
                         d = inner
                         break
                     case c.DArray(inner_, bound):

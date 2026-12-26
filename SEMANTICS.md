@@ -116,6 +116,7 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 | PC0414 | `no-such-parameter` | `NoSuchParameter { name: string }` | error | `declaration for parameter 'c' but no such parameter` |
 | PC0415 | `pedantic-implicit-int-parameter` | `PedanticImplicitIntParameter { name: string }` | error (ISO only) | `type of 'b' defaults to 'int'` |
 | PC0416 | `parameter-redefinition` | `ParameterRedefinition { name: string }` | error | `redefinition of parameter 'a'` |
+| PC0417 | `standard-attribute-in-parentheses` | `StandardAttributeInParentheses` | error | `expected identifier or '(' before '[' token` |
 | PC0501 | `duplicate-member` | `DuplicateMember { name: string }` | error | `duplicate member 'a'` |
 | PC0502 | `field-is-function` | `FieldIsFunction { name: string }` | error | `field 'f' declared as a function` |
 | PC0503 | `pedantic-unnamed-member` | `PedanticUnnamedMember { edition: string }` | error (ISO only) | `ISO C90 doesn't support unnamed structs/unions` |
