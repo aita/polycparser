@@ -67,6 +67,66 @@ REPORTS: list[tuple[str, list[str]]] = [
     ("struct s { int a; } x = 1;", ["error[PC1013]: invalid initializer"]),
     ("int a[2] = { [3] = 1 };", ["error[PC1013]: array index in initializer exceeds array bounds"]),
     ("int g(void); int x = g();", ["error[PC1014]: initializer element is not constant"]),
+    ("extern int x; int a = (int)(long)&x;", ["error[PC1014]: initializer element is not constant"]),
+    ("extern int x; long a = (long)&x + 4; _Bool b = (_Bool)&x; int c = (int)(long)&((struct { int a, b; } *)8)->b;", []),
+    ("int f(void); unsigned a = (unsigned)(unsigned long)f;", ["error[PC1014]: initializer element is not constant"]),
+    ("int x; int y = x;", ["error[PC1014]: initializer element is not constant"]),
+    ("int *p; int *q = p;", ["error[PC1014]: initializer element is not constant"]),
+    ("struct s { int a; } v; int x = v.a;", ["error[PC1014]: initializer element is not constant"]),
+    ("int a[2]; void f(void) { static int x = a[0]; }", ["error[PC1014]: initializer element is not constant"]),
+    ("extern const int n; int x = n;", ["error[PC1014]: initializer element is not constant"]),
+    ("void f(void) { static int *p = (int[]){ 1 }; }", ["error[PC1014]: initializer element is not constant"]),
+    ("const int n = 3; int x = n; const struct { int a; } s = { 1 }; int y = s.a; int *p = (int[]){ 1 }; int z = (int){ 1 };", []),
+    ("const int n = 3; enum { A = n };", ["error[PC1014]: enumerator value for 'A' is not an integer constant"]),
+    ("const int n = 3; struct s { int a : n; };", ["error[PC1014]: bit-field 'a' width not an integer constant"]),
+    ("const int n = 3; _Static_assert(n == 3, \"\");", ["error[PC1014]: expression in static assertion is not constant"]),
+    ("const int n = 3; void f(int x) { switch (x) { case n: ; } }", ["error[PC1014]: case label does not reduce to an integer constant"]),
+    ("const int n = 3; int a[n];", ["error[PC1015]: variably modified type at file scope"]),
+    ("const int n = 2; int a[__builtin_constant_p(n) ? 1 : 1]; int b[sizeof(n + 1.0) > 1.5 ? 1 : 2]; int c[0 ? n : 3];", []),
+    ("struct s { int n; int a[]; }; void f(void) { struct s x = { 1, { 2 } }; }", ["error[PC1013]: non-static initialization of a flexible array member"]),
+    ("struct s { int n; int a[]; }; struct s x[1] = { { 1, { 2 } } };",
+     ["error[PC1013]: initialization of flexible array member in a nested context"]),
+    ("struct s { int n; int a[]; }; void f(void) { static struct s x = { 1, { 2 } }; struct s y = { 1 }; } struct s z = { 1, 2, 3 };", []),
+    # What GCC knows of const variables
+    ("const int a[2] = { 1 }; int x = a[0]; const struct { int a[2]; } s = { { 1 } }; int y = s.a[0]; const int n = 1; int z = *&n;", []),
+    ("void f(void) { const int n = 1; static int x = n + 1; static const int k = 1; static int b[] = { k, -k }; }", []),
+    ("static const char *const s[] = { \"a\" }; const char *p = s[0]; const char *const *q = &s[0];", []),
+    ("extern const int n; const int n = 3; int x = n; struct s { int a; }; const struct s a = { 1 }; struct s b = a;", []),
+    ("void f(const int n) { static int x = n; }", ["error[PC1014]: initializer element is not constant"]),
+    ("void f(void) { const int a[2] = { 1 }; static int x = a[1]; }", ["error[PC1014]: initializer element is not constant"]),
+    ("const int a[2] = { 1 }; int x = *a;", ["error[PC1014]: initializer element is not constant"]),
+    ("char c = *\"abc\";", ["error[PC1014]: initializer element is not constant"]),
+    ("int a = ((void)0, 1);", ["error[PC1014]: initializer element is not constant"]),
+    ("int a = 1 || (0, 1); int b = sizeof((0, 1)); int c = 1 ? 2 : (0, 1); void f(void) { int d = (0, 1), e[(0, 1)]; }", []),
+    ("_Complex double z; double *p = &__real__ z;", ["error[PC1014]: initializer element is not constant"]),
+    ("void f(int n) { static int b[n]; }", ["error[PC1015]: storage size of 'b' isn't constant"]),
+    ("void f(int n) { typedef int T[2][n]; static T b; }", ["error[PC1015]: storage size of 'b' isn't constant"]),
+    ("void f(int n) { extern int (*b)[n]; }", ["error[PC1015]: object with variably modified type must have no linkage"]),
+    ("void f(int n) { static int (*b)[n]; enum { N = 3 }; static int c[N]; extern int g(int a[n]); }", []),
+    ("double x = 1.0dF;", ["error[PC1024]: invalid suffix 'dF' on floating constant"]),
+    ("char *s = \"\\\\ud800\" \"\\ud800\";", ["error[PC1024]: \\ud800 is not a valid universal character"]),
+    ("[[gnu::aligned(3)]] int a;", ["error[PC1023]: requested alignment '3' is not a positive power of 2"]),
+    ("[[gnu::section(1)]] int a;", ["error[PC1023]: section attribute argument not a string constant"]),
+    ("[[gnu::__aligned__(16)]] int a; _Static_assert(_Alignof(a) == 16, \"\"); [[gnu::format(printf, 1, 2)]] void f(const char *, ...);", []),
+    ("_Atomic(const int) a;", ["error[PC1015]: '_Atomic' applied to a qualified type"]),
+    ("typedef int A[2]; _Atomic A a;", ["error[PC1015]: '_Atomic'-qualified array type"]),
+    ("int (*restrict f)(void);", ["error[PC1015]: invalid use of 'restrict'"]),
+    ("int *restrict a[2]; typedef int *P; restrict P b; typedef P Q[2]; restrict Q c;", []),
+    ("int a[static 3];", ["error[PC1015]: static or type qualifiers in non-parameter array declarator"]),
+    ("void f(int (*a)[static 3]);", ["error[PC1015]: static or type qualifiers in non-parameter array declarator"]),
+    ("void f(int a[*]) { }", ["error[PC1015]: '[*]' not allowed in other than function prototype scope"]),
+    ("int f(int a[const static 3][2], int [static 2], int [*], int (*d)(int [*])); int g(int (*d)(int [*])) { return 0; }", []),
+    ("int f(a) int a[static 2]; { return a[0]; }", []),
+    ("int x = 08;", ["error[PC1024]: invalid digit '8' in octal constant"]),
+    ("int x = 1uu;", ["error[PC1024]: invalid suffix 'uu' on integer constant"]),
+    ("int x = 1lLu;", ["error[PC1024]: invalid suffix 'lLu' on integer constant"]),
+    ("double x = 1.e;", ["error[PC1024]: exponent has no digits"]),
+    ("double x = 1.0u;", ["error[PC1024]: invalid suffix 'u' on floating constant"]),
+    ("char *s = \"\\\\x\\x41\" \"\\xg\";", ["error[PC1024]: '\\x' used with no following hex digits"]),
+    ("char *s = \"\\u12\";", ["error[PC1024]: incomplete universal character name \\u"]),
+    ("int x = 0xFFu + 0XfL + 0b11 + 100UL + 1Lu + 1llU + 1i; double y = 09.5 + 1e08 + .5e+3L + 0x1.p0L + 1.0F64 + 1.0f32x + 1.0Q + 1.0fi;", []),
+    # A warning of the checks without types does not hide an error
+    ("enum { A = 1.0 };", ["error[PC1014]: enumerator value for 'A' is not an integer constant"]),
     ("void f(int x) { switch (x) { case x: ; } }", ["error[PC1014]: case label does not reduce to an integer constant"]),
     ("typedef void v; static v x;", ["error[PC1015]: variable or field 'x' declared void"]),
     ("int n; int a[n];", ["error[PC1015]: variably modified type at file scope"]),
@@ -154,11 +214,49 @@ REPORTS: list[tuple[str, list[str]]] = [
      ["warning[PC1061]: 'alloc_size' attribute argument value '2' exceeds the number of function parameters 1"]),
     ("int x[1] __attribute__((aligned(n))), y __attribute__((aligned(n)));", ["error[PC1001]: 'n' undeclared here (not in a function)"]),
     ("struct {} x[] = { f() };", ["warning[PC1051]: implicit declaration of function 'f'", "warning[PC1057]: excess elements in struct initializer"]),
+    # What GCC rejects, but whose meaning is clear
+    ("void f(void) { static int b[(int)(1.5 * 2)]; }", ["warning[PC1062]: storage size of 'b' isn't constant"]),
+    ("void f(int m) { const int n = m; static int y = n; }", ["warning[PC1062]: initializer element is not constant"]),
+    ("typedef char T __attribute__((mode(XX)));", ["warning[PC1061]: unknown machine mode 'XX'"]),
+    ('int x __attribute__((unused)) __asm__("y");', ["warning[PC1063]: attributes before an 'asm' label (GCC takes them only after it)"]),
+    ("void f(void) __attribute__((noinline)) { }", ["warning[PC1063]: attributes should be specified before the declarator in a function definition"]),
+    # Statement expressions: only that of one constant has a value
+    ("void f(int n) { static int y = ({ n; }); }", ["error[PC1014]: initializer element is not constant"]),
+    ("void f(void) { enum { A = ({ 1; 2; }) }; }", ["error[PC1014]: enumerator value for 'A' is not an integer constant"]),
+    ("int x = ({ 1; });", ["error[PC1014]: braced-group within expression allowed only inside a function"]),
+    ("struct y; extern struct y a; void f(void) { a; }", ["error[PC1003]: 'a' has an incomplete type 'struct y'"]),
+    ("struct y; void f(struct y *a) { *a; }", ["error[PC1003]: invalid use of undefined type 'struct y'"]),
+    ("typedef void V; void a(int, V);", ["error[PC1015]: 'void' must be the only parameter"]),
+    ("typedef void V; void a(V, ...);", ["error[PC1015]: 'void' must be the only parameter"]),
+    ("typedef const void V; void a(V);", ["error[PC1015]: 'void' as only parameter may not be qualified"]),
+    ("typedef unsigned char v __attribute__((vector_size(8))); v f(v a, int i) { return a + i; }",
+     ["error[PC1012]: conversion of scalar 'int' to vector '__vector(8) unsigned char' involves truncation"]),
+    ("typedef float v __attribute__((vector_size(8))); v f(v a) { return a * 0.1; }",
+     ["error[PC1012]: conversion of scalar 'double' to vector '__vector(2) float' involves truncation"]),
+    ("typedef int v __attribute__((vector_size(8))); v f(v a, float i) { return a + i; }", ["error[PC1012]: cannot convert value to a vector"]),
+    ("void *p = __builtin_trap;", ["error[PC1021]: built-in function '__builtin_trap' must be directly called"]),
+    ('int i[] = { "ab" };', ["error[PC1013]: cannot initialize array of 'int' from a string literal with type array of 'char'"]),
+    ("struct e {}; long f(struct e *a, struct e *b) { return a - b; }", ["error[PC1004]: arithmetic on pointer to an empty aggregate"]),
+    ("struct s { int n; int a[] __attribute__((counted_by(m))); };",
+     ["error[PC1023]: argument 'm' to the 'counted_by' attribute is not a field declaration in the same structure as 'a'"]),
+    ("struct S { int c; }; int a = __builtin_offsetof(struct S, c->f);", ["error[PC1004]: invalid type argument of '->' (have 'int')"]),
 ]
 
 
 # Nothing is reported for these
 GOOD = [
+    # Values that GCC knows
+    "void f(void) { static int x = sizeof(int[({ 1; })]); static int b[({ 1; })]; static int y = ({ 1 + 2; }) + 1; static int *p = ({ &y; }); }",
+    '_Static_assert(sizeof(int[(int)(1.5 * 2)]) == 12 && (int)-1.5 == -1 && 1.5 < 2 && 0.1f != 0.1 && 0.1 + 0.2 != 0.3 && !0.0, "");',
+    "int n; int x = sizeof(int(*)[n]); int (*p)[] = (int (*)[n])0;",
+    'struct A { int n; char s[]; }; struct B { struct A a; } b = { { 1, "abc" } };',
+    'struct S { int c; struct { float f; } sa[2]; }; _Static_assert(__builtin_offsetof(struct S, sa->f) == 4, "");',
+    "int f(double x) { return __builtin_issignaling(x); } void *p = __builtin_memcpy; __builtin_sysv_va_list ap;",
+    r"""const char a[] = "\x{41}\u{e000}\o{101}\N{LATIN SMALL LETTER A}"; _Static_assert(sizeof(a) == 7 && '\x{41}' == 65, "");""",
+    "enum e : unsigned char { A }; struct s { enum e : 3; const enum e : 2, y : 2; }; int f(enum e x) { return _Generic(x, enum e : 1, default: 2); }",
+    "void f(int n) { if (n)\n#pragma foo\n n = 1; else\n#pragma bar\n n = 2; }",
+    "typedef unsigned char v __attribute__((vector_size(8))); v f(v a, unsigned char i, int s) { return a + i + 3 << s; }",
+    "typedef float v __attribute__((vector_size(8))); v f(v a, short i) { return a + i + 1 + 2.0; }",
     "extern void x; void y;",
     "int x = sizeof(struct { char c; double d; }) == 16 ? 1 : -1; int a[sizeof(struct { char c; double d; }) == 16 ? 1 : -1];",
     "extern int a[]; int a[3]; extern int a[]; int f(void) { return sizeof a; }",
@@ -295,6 +393,18 @@ def main() -> None:
     assert check(constant, "gnu23")[1].reports == []
     assert [r.message for r in check(constant + " void g(void) { v.x = 1; }", "gnu23")[1].reports] == ["assignment of read-only member 'x'"]
     assert [r.severity for r in check(call, "gnu89")[1].reports] == [] and [r.severity for r in check(call, "gnu23")[1].reports] == ["error"]
+
+    # C23: a struct, union or enum may be defined again with the same members, and is the same type in another scope
+    same = "struct s { int x; struct { int a; }; } a; struct s { int x; struct { int a; }; } b; enum e { A, B = 3 }; enum e { A, B = 3 };"
+    assert reports(same + "void f(void) { struct s { int x; struct { int a; }; } c = a; enum e { A, B = 3 } *p; enum e *q = p; b = c; }", std="gnu23") == []
+    for other, code in (("struct s { int x; }", "PC0712"), ("enum e { A, B = 4 }", "PC0713")):
+        assert any(code in r for r in reports(same + other + ";", std="gnu23"))
+    assert any("PC0712" in r for r in reports(same, std="gnu17"))
+    for source, wrong in (("constexpr volatile int x = 1;", "invalid qualifiers for 'constexpr' object"),
+                          ("struct v { volatile int a; }; constexpr struct v x = { 1 };", "invalid qualifiers for field of 'constexpr' object")):
+        assert [r.message for r in check(source, "gnu23")[1].reports] == [wrong]
+    # In C23, `f(a) int a; { }` does not say what its arguments are either
+    assert check("static int b(a) int a; { return a; } int c(void) { return b(1); }", "gnu23")[1].reports == []
 
     # A comma that is not evaluated: only since C99 does it leave a constant expression, here a null pointer constant
     comma = "int *a; long *c; void f(void) { c = 1 ? a : (void *)(1 ? 0L : (0, 0L)); }"

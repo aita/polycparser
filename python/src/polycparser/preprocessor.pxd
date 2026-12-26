@@ -63,6 +63,13 @@ cdef class _Reader:
     cpdef bint at_directive_line_end(self)
 
 
+cdef class _Assembly:
+    cdef public Token start, opened, closed
+    cdef public Py_ssize_t depth
+    cdef public list lines
+    cdef public bint new_line, comment
+
+
 cdef class _Cond:
     cdef public Token tok
     cdef public bint taken, else_seen
@@ -83,6 +90,7 @@ cdef class Preprocessor:
     cdef public list quote_dirs, include_dirs, system_dirs, embed_dirs, undefines, initial_assertions
     cdef public list diags, sources, includes, out, origins
     cdef public set included, once, cxx_reported, entered, poisoned
+    cdef public _Assembly asm
     cdef public Py_ssize_t cache_tokens, cached_tokens, max_tokens, max_text, max_files, max_source, max_embed, max_diags, max_line
     cdef public Py_ssize_t n_tokens, n_text, n_files, n_source, n_embed, nesting, counter, out_col
     cdef public long long cur_line

@@ -77,7 +77,8 @@ CASES: list[tuple[str, dict[str, list[str]]]] = [
     }),
     ('void f(void) { for (static int i = 0;;) ; }', {
         'c89,gnu89': ['syntax'],
-        'c99,c11,c17,c23,gnu99,gnu17,gnu23': ["1:32: error[PC0117]: declaration of static variable 'i' in 'for' loop initial declaration"],
+        'c99,c11,c17,c23': ["1:32: error[PC0117]: declaration of static variable 'i' in 'for' loop initial declaration"],
+        'gnu99,gnu17,gnu23': ["1:32: warning[PC0117]: declaration of static variable 'i' in 'for' loop initial declaration"],
     }),
     ('inline int x;', {
         'c89': ['syntax'],
@@ -181,11 +182,13 @@ CASES: list[tuple[str, dict[str, list[str]]]] = [
     }),
     ('void f(void) { for (extern int i;;) ; }', {
         'c89,gnu89': ['syntax'],
-        'c99,c11,c17,c23,gnu99,gnu17,gnu23': ["1:32: error[PC0118]: declaration of 'extern' variable 'i' in 'for' loop initial declaration"],
+        'c99,c11,c17,c23': ["1:32: error[PC0118]: declaration of 'extern' variable 'i' in 'for' loop initial declaration"],
+        'gnu99,gnu17,gnu23': ["1:32: warning[PC0118]: declaration of 'extern' variable 'i' in 'for' loop initial declaration"],
     }),
     ('void f(void) { for (typedef int T;;) ; }', {
         'c89,gnu89': ['syntax'],
-        'c99,c11,c17,c23,gnu99,gnu17,gnu23': ["1:16: error[PC0810]: declaration of non-variable 'T' in 'for' loop initial declaration"],
+        'c99,c11,c17,c23': ["1:16: error[PC0810]: declaration of non-variable 'T' in 'for' loop initial declaration"],
+        'gnu99,gnu17,gnu23': ["1:16: warning[PC0810]: declaration of non-variable 'T' in 'for' loop initial declaration"],
     }),
     ('void f(void) { for (register int i = 0;;) ; for (auto int j = 0;;) ; }', {
         'c89,gnu89': ['syntax'],
@@ -193,19 +196,23 @@ CASES: list[tuple[str, dict[str, list[str]]]] = [
     }),
     ('void f(void) { for (struct s { int a; } x;;) ; }', {
         'c89,gnu89': ['syntax'],
-        'c99,c11,c17,c23,gnu99,gnu17,gnu23': ["1:16: error[PC0811]: 'struct s' declared in 'for' loop initial declaration"],
+        'c99,c11,c17,c23': ["1:16: error[PC0811]: 'struct s' declared in 'for' loop initial declaration"],
+        'gnu99,gnu17,gnu23': ["1:16: warning[PC0811]: 'struct s' declared in 'for' loop initial declaration"],
     }),
     ('void f(void) { for (int g(void);;) ; }', {
         'c89,gnu89': ['syntax'],
-        'c99,c11,c17,c23,gnu99,gnu17,gnu23': ["1:16: error[PC0810]: declaration of non-variable 'g' in 'for' loop initial declaration"],
+        'c99,c11,c17,c23': ["1:16: error[PC0810]: declaration of non-variable 'g' in 'for' loop initial declaration"],
+        'gnu99,gnu17,gnu23': ["1:16: warning[PC0810]: declaration of non-variable 'g' in 'for' loop initial declaration"],
     }),
     ('void f(void) { for (enum e { A } x;;) ; }', {
         'c89,gnu89': ['syntax'],
-        'c99,c11,c17,c23,gnu99,gnu17,gnu23': ["1:16: error[PC0811]: 'enum e' declared in 'for' loop initial declaration", "1:16: error[PC0810]: declaration of non-variable 'A' in 'for' loop initial declaration"],
+        'c99,c11,c17,c23': ["1:16: error[PC0811]: 'enum e' declared in 'for' loop initial declaration", "1:16: error[PC0810]: declaration of non-variable 'A' in 'for' loop initial declaration"],
+        'gnu99,gnu17,gnu23': ["1:16: warning[PC0811]: 'enum e' declared in 'for' loop initial declaration", "1:16: warning[PC0810]: declaration of non-variable 'A' in 'for' loop initial declaration"],
     }),
     ('void f(void) { for (struct s *p;;) ; }', {
         'c89,gnu89': ['syntax'],
-        'c99,c11,c17,c23,gnu99,gnu17,gnu23': ["1:16: error[PC0811]: 'struct s' declared in 'for' loop initial declaration"],
+        'c99,c11,c17,c23': ["1:16: error[PC0811]: 'struct s' declared in 'for' loop initial declaration"],
+        'gnu99,gnu17,gnu23': ["1:16: warning[PC0811]: 'struct s' declared in 'for' loop initial declaration"],
     }),
     ('typedef inline int T;', {
         'c89': ['syntax'],
@@ -328,7 +335,8 @@ CASES: list[tuple[str, dict[str, list[str]]]] = [
     }),
     ('void f(void) { for (struct t *p;;) ; } struct t;', {
         'c89,gnu89': ['syntax'],
-        'c99,c11,c17,c23,gnu99,gnu17,gnu23': ["1:16: error[PC0811]: 'struct t' declared in 'for' loop initial declaration"],
+        'c99,c11,c17,c23': ["1:16: error[PC0811]: 'struct t' declared in 'for' loop initial declaration"],
+        'gnu99,gnu17,gnu23': ["1:16: warning[PC0811]: 'struct t' declared in 'for' loop initial declaration"],
     }),
     ('void f(void, int);', {
         'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:8: error[PC0311]: 'void' must be the only parameter"],
@@ -651,7 +659,8 @@ CASES: list[tuple[str, dict[str, list[str]]]] = [
         'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ["1:20: error[PC0407]: array size missing in 'b'"],
     }),
     ('struct s { int a[]; };', {
-        'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ['1:16: error[PC0506]: flexible array member in a struct with no named members'],
+        'c89,c99,c11,c17,c23': ['1:16: error[PC0506]: flexible array member in a struct with no named members'],
+        'gnu89,gnu99,gnu17,gnu23': ['1:16: warning[PC0506]: flexible array member in a struct with no named members'],
     }),
     ('struct s { int a[]; int b; };', {
         'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ['1:16: error[PC0505]: flexible array member not at end of struct'],
@@ -661,7 +670,8 @@ CASES: list[tuple[str, dict[str, list[str]]]] = [
         'c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': [],
     }),
     ('union u { int x; int a[]; };', {
-        'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ['1:22: error[PC0504]: flexible array member in union'],
+        'c89,c99,c11,c17,c23': ['1:22: error[PC0504]: flexible array member in union'],
+        'gnu89,gnu99,gnu17,gnu23': ['1:22: warning[PC0504]: flexible array member in union'],
     }),
     ('static auto int x;', {
         'c89,c99,c11,c17,c23,gnu89,gnu99,gnu17,gnu23': ['1:1: error[PC0101]: multiple storage classes in declaration specifiers'],

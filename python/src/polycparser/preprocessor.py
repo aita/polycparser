@@ -424,7 +424,7 @@ class Macro:
         """For a body without `#`, `##` or `__VA_OPT__` operators, the index of the parameter each
         body token names (-1 for none), so that substitution is a plain copy; else None."""
         if not self._slots_known:
-            ops = ("##", "%:%:") if self.params is None else ("##", "%:%:", "#", "%:")
+            ops = ("##", "%:%:") if self.params is None else ("##", "%:%:", "#", "%:", "#@")
             index = self.index
             slots: list[int] | None = []
             for tk in self.body:
@@ -485,6 +485,30 @@ class _Reader:
         """Whether the next token starts a new line (directives end there)."""
         tok = self.peek()
         return tok.bol or tok.kind == EOF
+
+
+class _Assembly:
+    """A block or line of Microsoft's inline assembler that is read."""
+
+    def __init__(self, start: Token) -> None:
+        self.start = start  # `__asm`
+        self.opened: Token | None = None  # `{`
+        self.closed: Token | None = None  # `}`
+        self.depth = 0
+        self.lines: list[list[Token]] = []
+        self.new_line = True
+        self.comment = False  # after `;`
+
+    def add(self, tok: Token) -> None:
+        if tok.bol and not tok.from_macro:
+            self.new_line, self.comment = True, False
+        if tok.text == ";" or self.comment:
+            self.comment = True
+            return
+        if self.new_line:
+            self.lines.append([])
+            self.new_line = False
+        self.lines[-1].append(tok)
 
 
 class _Cond:
@@ -707,6 +731,7 @@ class Preprocessor:
         self.entered: set[str] = set()
         self.marker_names: dict[int, list[str]] = {}
         self.poisoned: set[str] = set()
+        self.asm: _Assembly | None = None
         self.pushed_macros: dict[str, list[Macro | None]] = {}
         self.assertions: dict[str, set[str]] = {}
         self.includes: list[str] = []
@@ -1376,7 +1401,67 @@ class Preprocessor:
                     continue
                 if tok.text in self.poisoned and not tok.from_macro:
                     self._error(f'attempt to use poisoned "{tok.text}"', tok)
+            if self.microsoft and (self.asm is not None or tok.kind == IDENT and tok.text in ("__asm", "_asm")) and self._assembly(tok):
+                continue
             self._emit(tok)
+        if self.asm is not None:
+            self._end_assembly(None)
+
+    def _assembly(self, tok: Token) -> bool:
+        """Take a token of Microsoft's `__asm { ... }` or `__asm mov eax, 1`, which becomes `__asm("mov eax, 1\\n");`. False: it is of something else."""
+        a = self.asm
+        if a is None:
+            self.asm = _Assembly(tok)
+            return True
+        if not a.opened and not a.lines:
+            if tok.text == "{":
+                a.opened, a.depth = tok, 1
+                return True
+            if tok.text in ("(", "volatile", "__volatile__", "goto", "inline", "__inline__") or tok.kind == STRING:
+                self.asm = None  # GCC's
+                self._emit(a.start)
+                return False
+        again = tok.kind == IDENT and tok.text in ("__asm", "_asm")
+        if a.opened and a.closed is None:
+            a.depth += (tok.text == "{") - (tok.text == "}")
+            if a.depth == 0:
+                a.closed = tok
+            elif again:
+                a.new_line = True
+            else:
+                a.add(tok)
+            return True
+        if a.opened:
+            pass  # after it
+        elif a.lines and not (tok.bol and not tok.from_macro or again or tok.text == "}"):
+            a.add(tok)
+            return True
+        elif not a.lines and not again and tok.text not in ("}", ";"):
+            a.add(tok)
+            return True
+        self._end_assembly(tok)
+        return tok.kind == IDENT and tok.text in ("__asm", "_asm") and self._assembly(tok)
+
+    def _end_assembly(self, then: Token | None) -> None:
+        a, self.asm = t.cast(_Assembly, self.asm), None
+        if a.closed is None and a.opened:
+            self._error("missing '}' of an __asm block", a.start)
+
+        def at(like: Token, kind: int, text: str) -> None:
+            k = like.copy()
+            k.kind, k.text = kind, text
+            self._emit(k)
+        at(a.start, IDENT, "__asm")
+        last = a.opened or a.start
+        at(last, PUNCT, "(")
+        for toks in a.lines or [[]]:
+            text = self._stringize([k for k in toks if k.kind != LINE], last).text
+            last = toks[0] if toks else last
+            at(last, STRING, text[:-1] + '\\n"')
+        last = a.closed or last
+        at(last, PUNCT, ")")
+        if then is None or then.text != ";":
+            at(last, PUNCT, ";")
 
     def _cxx_comment(self, r: _Reader, tok: Token) -> bool:
         """At a `//` comment in C89 or C94 (see _lex): report it (once per file) and skip it."""
@@ -1684,7 +1769,7 @@ class Preprocessor:
         def operand(seq: list[Token], i: int) -> tuple[list[Token], int]:
             """A `##` operand starting at seq[i], unexpanded: (tokens or [placemarker], next index)."""
             tk = seq[i]
-            if args is not None and tk.text in ("#", "%:") and i + 1 < len(seq):
+            if args is not None and tk.text in ("#", "%:", "#@") and i + 1 < len(seq):
                 s = stringize(seq, i)
                 if s is not None:
                     return s
@@ -1703,7 +1788,10 @@ class Preprocessor:
             p = param(nxt)
             if p >= 0:
                 assert args is not None
-                return [self._stringize(args[p], seq[i])], i + 2
+                made = self._stringize(args[p], seq[i])
+                if seq[i].text == "#@":
+                    made.kind, made.text = CHAR, "'" + made.text[1:-1].replace('\\"', '"') + "'"
+                return [made], i + 2
             if is_va_opt(nxt):
                 inner, j = va_opt_group(seq, i + 1)
                 res = [x for x in subst_seq(inner) if x.kind != PLACEMARKER] if va_nonempty() else []
@@ -1743,7 +1831,7 @@ class Preprocessor:
                         out.extend(rhs[1:])
                     continue
                 pasted_next = i + 1 < n and seq[i + 1].text in ("##", "%:%:")
-                if args is not None and text in ("#", "%:") and i + 1 < n:
+                if args is not None and text in ("#", "%:", "#@") and i + 1 < n:
                     s = stringize(seq, i)
                     if s is not None:
                         out.extend(s[0])
@@ -1770,6 +1858,8 @@ class Preprocessor:
                         e = copies(arg_expanded(p))
                         if e:
                             e[0].space = tk.space
+                        elif p == va and self.microsoft and out and out[-1].text == ",":
+                            out.pop()  # Microsoft's compiler takes the comma out without `##`
                         out.extend(e or [self._placemarker(tk)])
                     i += 1
                     continue
@@ -1836,6 +1926,8 @@ class Preprocessor:
                 if e is None:
                     e = expanded[p] = self._expand_list(args[p])
                 if not e:
+                    if self.microsoft and m.variadic and args and p == len(args) - 1 and result and result[-1].text == ",":
+                        result.pop()  # Microsoft's compiler takes the comma out without `##`
                     continue
                 src = e
                 self.n_tokens += len(e)
@@ -2041,6 +2133,11 @@ class Preprocessor:
                 return
             if params is not None:
                 names = set(params)
+                if self.microsoft:  # `#@x` makes a character constant
+                    for j in range(len(body) - 2, -1, -1):
+                        if body[j].text == "#" and body[j + 1].text == "@" and not body[j + 1].space:
+                            body[j].text = "#@"
+                            del body[j + 1]
                 for j, tk in enumerate(body):
                     if tk.text in ("#", "%:") and (j + 1 >= len(body) or (
                             body[j + 1].text not in names and not (body[j + 1].text == "__VA_OPT__" and variadic))):

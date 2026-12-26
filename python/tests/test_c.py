@@ -209,8 +209,8 @@ assert dialects("_Static_assert(1, \"\"); _Alignas(8) int a; _Atomic int b; _Thr
 # C23
 assert dialects("[[nodiscard]] int f(void);") == from_("c23", "gnu89")
 assert dialects("constexpr int x = 1;") == from_("c23")
-assert dialects("enum E : long { A };") == from_("c23")
-assert dialects("void f(...);") == from_("c23")
+assert dialects("enum E : long { A };") == from_("c23", "gnu89")
+assert dialects("void f(...);") == from_("c23", "gnu89")
 assert dialects("int x = {};") == from_("c23", "gnu89")
 # GNU extensions spelled with reserved names are in every dialect, as in GCC's -std=c89 ... c23
 for src in [
@@ -219,9 +219,13 @@ for src in [
     "int x __asm__(\"y\"); void f(void) { __asm__ __volatile__ (\"nop\"); } __thread int t; int *__restrict p;",
     "int f(void) { return __extension__ ({ 1; }); }",
     "void f(void) { __builtin_va_list ap; int n = __builtin_offsetof(struct s, a); }",
+    "int f(void) { return __builtin_offsetof(struct s, a->b); }",
     "__int128 x; _Float128 y; _Bool b; _Complex double z;",
 ]:
     assert dialects(src) == EVERY, (src, dialects(src))
+# A directive between `if (x)`, `else`, `for (...)`, ... and the statement
+src = "void f(int n) { if (n)\n#pragma a\nn = 1; else\n#pragma b\nn = 2; for (;;)\n#pragma c\n#pragma d\nfor (;;) ; }"
+assert dialects(src) == EVERY
 # The rest of GNU C is GNU only
 for src in [
     "void f(void) { int x = ({ 1; }); }",
@@ -231,6 +235,7 @@ for src in [
     "struct s { };",
     "void f(int x) { switch (x) { case 1 ... 2: ; } }",
     "int a[] = { [0 ... 3] = 1 };",
+    "struct s { ; int a; }; struct t { int a };",
 ]:
     assert dialects(src) == GNU, (src, dialects(src))
 

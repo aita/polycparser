@@ -200,10 +200,8 @@ def _place(pre: Preprocessed, file: str, line: int) -> str:
 
 def _parse_preprocessed(pre: Preprocessed | None, text: str, filename: str, std: str,
                         typedefs: abc.Iterable[str], checks: _Checks) -> TranslationUnit:
-    levels = semantics.levels(checks.werror, checks.disable) if checks.check else None
-    if checks.check and checks.target is not None and checks.target.microsoft:
-        levels = levels or c.Levels()
-        levels.set("flexible-array-in-union", c.Level.NONE)
+    microsoft = checks.target is not None and checks.target.microsoft
+    levels = semantics.levels(checks.werror, checks.disable, microsoft) if checks.check else None
     reports: list[c.Report] = []
     try:
         unit = _parse_unit(text, features(std), typedefs, levels, reports, 1 if checks.syntax_errors is None else _MAX_SYNTAX_ERRORS)
@@ -232,7 +230,7 @@ def _parse_preprocessed(pre: Preprocessed | None, text: str, filename: str, std:
     if checks.check or typed is not None:
         found = semantics.check(unit, text=text, filename=filename, origin=pre.origin if pre is not None else None,
                                 reports=reports if checks.check else (), werror=checks.werror is True, type_reports=typed.reports if typed is not None else (),
-                                type_levels=semantics.type_levels(checks.werror, checks.disable))
+                                type_levels=semantics.type_levels(checks.werror, checks.disable), excused=typed._excused if typed is not None else ())
         errors = [d for d in found if d.severity == "error"]
         if checks.warnings is not None:
             checks.warnings.extend(d for d in found if d.severity != "error")

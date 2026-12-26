@@ -79,8 +79,8 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 | PC0114 | `nested-function-extern` | `NestedFunctionExtern { name: string }` | error | `nested function 'h' declared 'extern'` |
 | PC0115 | `block-scope-thread-local` | `BlockScopeThreadLocal { name: string, storage: string }` | error | `function-scope 'x' implicitly auto and declared '_Thread_local'` |
 | PC0116 | `extern-initialized` | `ExternInitialized { name: string }` | error | `'x' has both 'extern' and initializer` |
-| PC0117 | `static-in-for-loop` | `StaticInForLoop { name: string }` | error | `declaration of static variable 'i' in 'for' loop initial declaration` |
-| PC0118 | `extern-in-for-loop` | `ExternInForLoop { name: string }` | error | `declaration of 'extern' variable 'i' in 'for' loop initial declaration` |
+| PC0117 | `static-in-for-loop` | `StaticInForLoop { name: string }` | error; warning in GNU C | `declaration of static variable 'i' in 'for' loop initial declaration` |
+| PC0118 | `extern-in-for-loop` | `ExternInForLoop { name: string }` | error; warning in GNU C | `declaration of 'extern' variable 'i' in 'for' loop initial declaration` |
 | PC0119 | `constexpr-not-initialized` | `ConstexprNotInitialized` | error | `'constexpr' requires an initialized data declaration` |
 | PC0201 | `pedantic-inline` | `PedanticInline{ what: string, name: string }` | error (ISO only) | `variable 'x' declared 'inline'` |
 | PC0202 | `pedantic-noreturn` | `PedanticNoreturn{ what: string, name: string }` | error (ISO only) | `variable 'x' declared '_Noreturn'` |
@@ -120,9 +120,9 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 | PC0501 | `duplicate-member` | `DuplicateMember { name: string }` | error | `duplicate member 'a'` |
 | PC0502 | `field-is-function` | `FieldIsFunction { name: string }` | error | `field 'f' declared as a function` |
 | PC0503 | `pedantic-unnamed-member` | `PedanticUnnamedMember { edition: string }` | error (ISO only) | `ISO C90 doesn't support unnamed structs/unions` |
-| PC0504 | `flexible-array-in-union` | `FlexibleArrayInUnion` | error | `flexible array member in union` |
+| PC0504 | `flexible-array-in-union` | `FlexibleArrayInUnion` | error; warning in GNU C | `flexible array member in union` |
 | PC0505 | `flexible-array-not-at-end` | `FlexibleArrayNotAtEnd` | error | `flexible array member not at end of struct` |
-| PC0506 | `flexible-array-alone` | `FlexibleArrayAlone` | error | `flexible array member in a struct with no named members` |
+| PC0506 | `flexible-array-alone` | `FlexibleArrayAlone` | error; warning in GNU C | `flexible array member in a struct with no named members` |
 | PC0507 | `pedantic-flexible-array` | `PedanticFlexibleArray` | error (ISO only) | `ISO C90 does not support flexible array members` |
 | PC0601 | `pedantic-unnamed-no-instances` | `PedanticUnnamedNoInstances` | error (ISO only) | `unnamed struct/union that defines no instances` |
 | PC0602 | `pedantic-useless-type-name` | `PedanticUselessTypeName` | error (ISO only) | `useless type name in empty declaration` |
@@ -151,8 +151,9 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 | PC0807 | `undefined-label` | `UndefinedLabel { label: string }` | error | `label 'a' used but not defined` |
 | PC0808 | `jump-into-statement-expression` | `JumpIntoStatementExpression` | error | `jump into statement expression` |
 | PC0809 | `switch-into-statement-expression` | `SwitchIntoStatementExpression` | error | `switch jumps into statement expression` |
-| PC0810 | `non-variable-in-for-loop` | `NonVariableInForLoop { name: string }` | error | `declaration of non-variable 'T' in 'for' loop initial declaration` |
-| PC0811 | `tag-in-for-loop` | `TagInForLoop { tag: string }` | error | `'struct s' declared in 'for' loop initial declaration` |
+| PC0810 | `non-variable-in-for-loop` | `NonVariableInForLoop { name: string }` | error; warning in GNU C | `declaration of non-variable 'T' in 'for' loop initial declaration` |
+| PC0811 | `tag-in-for-loop` | `TagInForLoop { tag: string }` | error; warning in GNU C | `'struct s' declared in 'for' loop initial declaration` |
+| PC0812 | `leave-outside` | `LeaveOutside` | error | `'__leave' statement not in a __try block` |
 | PC0901 | `duplicate-case` | `DuplicateCase { value: int }` | warning | `duplicate case value` |
 | PC0902 | `overlapping-case` | `OverlappingCase { first: int, last: int }` | warning | `duplicate (or overlapping) case value` |
 | PC0903 | `case-not-integer` | `CaseNotInteger` | warning | `case label does not reduce to an integer constant` |
@@ -393,7 +394,7 @@ Corner cases found against GCC:
 ## 10 Types
 
 These need the types of expressions, so they are not in the grammar but in `python/src/polycparser/types.py`, and run only when asked
-for (`types=True`, `--types`). They do not repeat what the checks above report on the same line, and their warnings are not reported
+for (`types=True`, `--types`). They do not repeat what the checks above report on the same line (but an error is reported beside a warning), and their warnings are not reported
 in system headers. The levels are those of GCC 13: what it accepts with a warning that is on by default is a warning here.
 
 | Code | Name | What |
@@ -421,6 +422,7 @@ in system headers. The levels are those of GCC 13: what it accepts with a warnin
 | PC1021 | `invalid-builtin-argument` | an argument that a built-in function of GCC without a fixed type does not take: `__builtin_isnan(1)`, `__atomic_load_n` of a `float *`, a `va_start` in a function without `...` |
 | PC1022 | `invalid-asm-operand` | a constraint of `asm` that does not fit its operand (an output without `=`, an input that matches no output), a name of an operand that there is not, or twice |
 | PC1023 | `invalid-attribute-argument` | an argument that an attribute of GCC does not take, or too few or too many: `aligned(3)`, `section(1)`, a `vector_size` that is no multiple of the element |
+| PC1024 | `invalid-constant` | a constant or string literal that is none: `08`, `1.e`, `1uu`, `"\x"` |
 | PC1051 | `implicit-function-declaration` | a call of a function that is not declared (in C89 this is fine, in C23 it is PC1001) |
 | PC1052 | `int-conversion` | a pointer from an integer, or the reverse, without a cast |
 | PC1053 | `incompatible-pointer-types` | a pointer from one to another type |
@@ -431,7 +433,9 @@ in system headers. The levels are those of GCC 13: what it accepts with a warnin
 | PC1058 | `static-assertion-failed` | a static assertion that fails, whose value depends on types |
 | PC1059 | `duplicate-case-value` | two labels of a `switch` for the same value, once converted to the type of the `switch` |
 | PC1060 | `case-outside-range` | a `case` with a value that what `switch` is on cannot have |
-| PC1061 | `ignored-attribute` | an attribute that GCC ignores for its argument: `nonnull(1)` where the first parameter is no pointer |
+| PC1061 | `ignored-attribute` | an attribute that GCC ignores for its argument: `nonnull(1)` where the first parameter is no pointer, or an unknown `mode` |
+| PC1062 | `non-constant` | what GCC rejects as no constant expression, though its value is known (`static int a[(int)(1.5 * 2)];`), or it reads a const variable whose own initializer is no constant |
+| PC1063 | `misplaced-attribute` | an attribute where GCC does not take it: before an `asm` label, or between the declarator and the body of a function |
 
 [`python/tests/test_types.py`](python/tests/test_types.py) has an example of each. (The GNU extension that takes some constants for
 integer constant expressions is followed more loosely than GCC does: `const int k = 3; ... case k:` is accepted.)
@@ -444,8 +448,14 @@ and
 
 - of built-in functions: those of a single processor (`__builtin_ia32_...`), `<tgmath.h>`'s `__builtin_tgmath`, the forms with a
   size at the end (`__atomic_load_4`), and what GCC finds only when it generates code (that `__builtin_return_address` has a constant);
+- of constants: a zero that comes of an unknown value (`n * 0`), which GCC knows;
 - of `asm`: whether a register or constant can hold the operand, the names of registers, and `asm` outside of functions;
-- of attributes: those of a single processor, those in brackets (`[[gnu::aligned(3)]]`), and whether an attribute can be where it is.
+- of attributes: those of a single processor, those in brackets whose arguments are more than names, numbers and strings (`[[gnu::aligned(1 + 2)]]`), the pointers that
+  `counted_by` may be on (newer versions of GCC take them), the parameters that `access` names, and whether an attribute can be where it is;
+- of C23: types that are defined in the declaration or the initializer of an `auto` or `constexpr` variable, and the composite type of two
+  structs with the same tag; of C99: that the condition of an `if` has a scope of its own.
+
+Nor does the grammar have what came after C23, such as declarations in the condition of an `if` and `0o17`.
 
 ## What carries over to C++
 

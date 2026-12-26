@@ -31,7 +31,8 @@ __all__ = ["check", "levels", "type_levels"]
 def check(unit: TranslationUnit, *, text: str = "", filename: str = "<stdin>",
           origin: t.Callable[[int], tuple[str, int]] | None = None, levels: Levels | None = None,
           reports: t.Iterable[c.Report] | None = None, werror: bool = False,
-          type_reports: t.Iterable[types.Report] = (), type_levels: t.Mapping[str, str] | None = None) -> list[Diagnostic]:
+          type_reports: t.Iterable[types.Report] = (), type_levels: t.Mapping[str, str] | None = None,
+          excused: t.Collection[tuple[str, c.Loc]] = ()) -> list[Diagnostic]:
     """The diagnostics (errors and warnings) of unit, a translation unit parsed from text.
 
     text (the parser's input) gives, through its linemarkers, the system headers; origin maps a
@@ -39,7 +40,7 @@ def check(unit: TranslationUnit, *, text: str = "", filename: str = "<stdin>",
     linemarkers in text, or filename and the line). levels sets the level of diagnostics; reports
     are those of the parse, which has run the checks (else they run here); with
     werror, warnings are reported as errors. type_reports: those of polycparser.types to put among them, but for those on a line
-    that has another; type_levels: from type_levels. The diagnostics are in the order of the source."""
+    that has another as severe; type_levels: from type_levels. excused: the codes and places (around them) of diagnostics that the types show to be wrong. The diagnostics are in the order of the source."""
     # The check function recurses as deep as the AST, and along lists (GCC's limits tests nest
     # declarators by the thousand, and have 100000 declarations)
     if reports is None:
@@ -61,13 +62,16 @@ def check(unit: TranslationUnit, *, text: str = "", filename: str = "<stdin>",
         seen.add(key)
         file, src_line = origin(line) if origin is not None else lines.origin(line)
         code = info.code if info is not None else None
+        if any(code == x and (at.start.line, at.start.col) <= (line, col) <= (at.end.line, at.end.col) for x, at in excused):
+            continue
         severity = "error" if werror else str(r.level)
         found.append((line, col, Diagnostic(severity, r.message, file, src_line, col, code)))
-    taken = {line for line, _, _ in found}
+    # (A warning of theirs, which know no types, does not hide an error)
+    taken = {line: d.severity for line, _, d in sorted(found, key=lambda x: x[2].severity == "error")}
     for x in type_reports:
         line, col = x.loc.start.line, x.loc.start.col
         severity = (type_levels or {}).get(x.code) or ("error" if werror else x.severity)
-        if line == 0 or line in taken or severity == "none" or x.severity == "warning" and lines.in_system_header(line):
+        if line == 0 or severity == "none" or line in taken and (taken[line] == "error" or severity != "error") or x.severity == "warning" and lines.in_system_header(line):
             continue
         file, src_line = origin(line) if origin is not None else lines.origin(line)
         found.append((line, col, Diagnostic(severity, x.message, file, src_line, col, x.code)))
@@ -75,18 +79,27 @@ def check(unit: TranslationUnit, *, text: str = "", filename: str = "<stdin>",
     return [d for _, _, d in found]
 
 
-def levels(werror: bool | t.Iterable[str] = False, disable: t.Iterable[str] = ()) -> Levels | None:
+#: Warnings in the GNU dialects, errors in the ISO ones
+_RELAXED = frozenset(("PC0117", "PC0118", "PC0504", "PC0506", "PC0810", "PC0811"))
+
+
+def levels(werror: bool | t.Iterable[str] = False, disable: t.Iterable[str] = (), microsoft: bool = False) -> Levels | None:
     """The levels of the diagnostics for these options (None: the defaults).
 
     werror: names or codes (`duplicate-case`, `PC0901`) of diagnostics to report as errors (a
     `pedantic-...` one then in the GNU dialects too); True (every warning) is check's werror, so
-    it needs no levels. disable: names or codes of diagnostics not to report; only warnings and
-    pedantic errors (`pedantic-...`, reported in the ISO dialects only) can be disabled, not the
+    it needs no levels. disable: names or codes of diagnostics not to report; only warnings (those that
+    are errors in the ISO dialects too) and pedantic errors (`pedantic-...`, reported in the ISO dialects only) can be disabled, not the
     errors of C's constraints. Raises ValueError for an unknown name or code, or a diagnostic that
-    cannot be disabled."""
-    if (werror is True or werror is False) and not disable:
+    cannot be disabled. microsoft: what Microsoft's compiler takes is no error."""
+    if (werror is True or werror is False) and not disable and not microsoft:
         return None
     lv = Levels()
+    if microsoft:
+        lv.set("flexible-array-in-union", Level.NONE)
+        lv.set("flexible-array-alone", Level.NONE)  # (after a member that is a struct with a name, too)
+        lv.set("static-follows-non-static", Level.WARNING)
+        lv.set("long-long-long", Level.WARNING)  # `long __int64`
     if werror is not True and werror is not False:
         for name in werror:
             if not lv.set(name, Level.ERROR) and _type_code(name) is None:
@@ -98,7 +111,7 @@ def levels(werror: bool | t.Iterable[str] = False, disable: t.Iterable[str] = ()
             continue
         if info is None and code is None:
             raise ValueError(f"unknown diagnostic: {name}")
-        if info is None or not (info.name.startswith("pedantic-") or (info.code or "").startswith("PC09")):
+        if info is None or not (info.name.startswith("pedantic-") or (info.code or "").startswith("PC09") or info.code in _RELAXED):
             raise ValueError(f"{name} is an error of C's constraints and cannot be disabled")
         lv.set(name, Level.NONE)
     return lv

@@ -155,6 +155,199 @@ def test_line_after_pragma() -> None:
             raise AssertionError
 
 
+def messages(source: str, *, std: str = "gnu17") -> list[str]:
+    """The codes of the warnings and errors of a program."""
+    warnings: list[polycparser.Diagnostic] = []
+    try:
+        polycparser.parse(source, target=X86_64_WINDOWS, types=types.TypeInfo(), warnings=warnings, std=std)
+    except polycparser.CSemanticError as e:
+        return [d.code for d in e.diagnostics]
+    return [d.code for d in warnings]
+
+
+def test_exceptions() -> None:
+    unit = polycparser.parse("""
+        int f(int a) {
+            __try { if (a) __leave; a = 1; } __except (a == 1 ? 1 : 0) { int b = 2; return b; }
+            _try { __try { } __finally { a = 2; } } _finally { }
+            return a;
+        }
+    """, target=X86_64_WINDOWS, types=types.TypeInfo())
+    body = unit.decls[0]
+    assert isinstance(body, c.FuncDef)
+    tries = [x.stmt for x in body.function.body if isinstance(x, c.BStmt)]
+    assert isinstance(tries[0], c.TryExcept) and isinstance(tries[0].filter, c.Binary | c.Cond)
+    assert isinstance(tries[1], c.TryFinally) and len(tries[1].body) == 1
+    # As Clang has them
+    assert messages("void f(void) { __leave; }") == ["PC0812"]
+    assert messages("void f(void) { __try { } __finally { __leave; } }") == ["PC0812"]
+    assert messages("void f(void) { __try { __try { } __finally { __leave; } } __finally { } }") == []
+    assert messages("void f(int a) { while (a) { __try { break; } __finally { } } }") == []
+    assert messages("struct s { int a; }; void f(struct s x) { __try { } __except (x) { } }") != []
+    assert messages("void f(void) { __try { } __except (1) { undeclared; } }") == ["PC1001"]
+    # They are no keywords elsewhere
+    polycparser.parse("int __try, __finally, __leave;", target=X86_64_LINUX)
+
+
+def test_conventions_of_types() -> None:
+    info = check("""
+        int __stdcall a(int); int a(int x) { return x; }
+        typedef int (__fastcall *b)(int);
+        int (__stdcall *c)(int), (__cdecl *d)(int), (*e)(int);
+        typedef int F(int);
+        __vectorcall F f;
+        struct s { int (__stdcall *m)(int), (*n)(int); };
+        int __cdecl g(int (__stdcall *)(int));
+        void h(void) { c = d; d = e; e = c; }
+    """)
+
+    def of(ty: types.Type) -> str:
+        ty = ty.to if isinstance(ty, types.Pointer) else ty
+        assert isinstance(ty, types.Function)
+        return ty.convention
+
+    assert [of(info.symbols[n].type) for n in "abcdefg"] == ["stdcall", "fastcall", "stdcall", "cdecl", "", "vectorcall", "cdecl"]
+    assert [of(m.type) for m in record(info, "s").members or ()] == ["stdcall", ""]
+    g = info.symbols["g"].type
+    assert isinstance(g, types.Function) and g.params is not None and of(g.params[0]) == "stdcall"
+    # On x64 only these differ from the others
+    assert messages("int __vectorcall f(int); int (*p)(int) = f;") == ["PC1053"]
+    assert messages("int __vectorcall f(int); int (__vectorcall *p)(int) = f;") == []
+
+
+def test_short_pointers() -> None:
+    check("""
+        int * __ptr32 p; int *q; typedef void * __ptr32 P; struct s { char c; P p; void *q; };
+        const int * const __ptr32 r = 0;
+        _Static_assert(sizeof(p) == 4 && sizeof(q) == 8 && sizeof(P[3]) == 12 && sizeof(P *) == 8 && sizeof(struct s) == 16, "");
+        _Static_assert(sizeof(p + 1) == 4 && sizeof(&*p) == 4 && sizeof(1 ? p : p) == 4 && sizeof(1 ? p : q) == 8 && sizeof r == 4, "");
+        void f(void) { q = p; p = q; q = (int *)p; if (p == q) p++; *p = p[1]; }
+    """)
+    # GNU C has no such pointers
+    polycparser.parse("typedef int __ptr32; int *a; _Static_assert(sizeof(a) == 8, \"\");", target=X86_64_LINUX, types=types.TypeInfo())
+
+
+def test_function_names() -> None:
+    check("""
+        #define WIDE_(s) L ## s
+        #define WIDE(s) WIDE_(s)
+        void g(const char *, ...);
+        void f(void) {
+            const char *a = "a" __FUNCTION__ "b" __FUNCSIG__ __FUNCDNAME__; const char b[] = __FUNCTION__;
+            const unsigned short *c = WIDE(__FUNCTION__) L"x", *d = __FUNCTIONW__;
+            g(__FUNCTION__ ": %d", 1);
+        }
+    """)
+
+
+def test_more_keywords() -> None:
+    check("""
+        _int8 a; _int16 b; _int32 c; _int64 d; __wchar_t e;
+        int _stdcall f(int); int _cdecl g(int); int __regcall h(int);
+        _declspec(dllexport) _forceinline int i(void) { return _alignof(int); }
+        int j(void) { __noop; __noop(1, undeclared_but_ignored()); return __noop; }
+        static_assert(sizeof(__wchar_t) == 2, "x"); struct s { int a; static_assert(1, "y"); };
+    """.replace("undeclared_but_ignored()", "2"))
+
+
+def test_charizing() -> None:
+    check("""
+        #define C(x) #@x
+        _Static_assert(C(a) == 'a' && C(7) == '7', "");
+    """)
+    try:
+        polycparser.preprocess("#define C(x) #@x\n", target=X86_64_LINUX)
+    except polycparser.PreprocessError:
+        pass
+    else:
+        raise AssertionError
+
+
+def test_empty_variable_arguments() -> None:
+    """The comma before them goes, without `##` too."""
+    source = "#define X(a, ...) f(a, __VA_ARGS__)\n#define Y(a, ...) #a f(a, __VA_ARGS__)\nX(1) X(1, 2) Y(1) Y(1, 2)"
+    assert polycparser.preprocess(source, target=X86_64_WINDOWS).text.splitlines()[-1].strip() == 'f(1) f(1, 2) "1" f(1) "1" f(1, 2)'
+    assert "f(1,)" in polycparser.preprocess(source, target=X86_64_LINUX).text
+
+
+def test_static_after_extern() -> None:
+    source = "int f(int); static int f(int a) { return a; } extern int x; static int x;"
+    assert messages(source) == ["PC0704", "PC0704"]
+    for options in ({"werror": True}, {"werror": ["PC0704"]}):
+        try:
+            polycparser.parse(source, target=X86_64_WINDOWS, werror=t.cast("t.Any", options["werror"]))
+        except polycparser.CSemanticError:
+            pass
+        else:
+            raise AssertionError
+
+
+def test_const_variables() -> None:
+    """They are constants, as mtpext.h has them."""
+    info = check("""
+        const unsigned long N = 3; typedef struct { int a[N]; } T; int b[N + 1]; enum { A = N };
+        struct s { int a : N; }; _Static_assert(N == 3 && sizeof(T) == 12 && sizeof(b) == 16, "");
+        void f(int x) { const int k = 2; static int c[k]; switch (x) { case k: ; } }
+        int d = (0, 1); char e = *"abc";
+    """)
+    assert info.symbols["A"].value == 3
+    assert messages("int n = 3; int a[n];") == ["PC1015"] and messages("void f(int n) { static int b[n]; }") == ["PC1015"]
+    assert messages("const int n = 0; int *p = n;") == ["PC1052"]
+
+
+def test_atomics() -> None:
+    """The functions that <stdatomic.h> of MSVC is made of."""
+    source = """
+        _Atomic int a; _Atomic(int *) p;
+        int f(int x) {
+            int o = 0; __c11_atomic_init(&a, 1); __c11_atomic_store(&a, 2, 5); __c11_atomic_fetch_add(&p, 1, 5);
+            int *q = __c11_atomic_exchange(&p, 0, 5); __c11_atomic_thread_fence(5);
+            return __c11_atomic_load(&a, 5) + __c11_atomic_fetch_or(&a, x, 0) + __c11_atomic_compare_exchange_strong(&a, &o, 2, 5, 5);
+        }
+    """
+    check(source)
+    assert messages("_Atomic int a; int *f(void) { return __c11_atomic_load(&a, 5); }") == ["PC1052"]
+    assert messages("_Atomic int a; void f(void) { __c11_atomic_load(&a); }") == ["PC1010"]
+
+
+def test_flexible_and_duplicate_members() -> None:
+    check("struct a { unsigned n; }; struct b { struct a; int x[]; }; struct c { int x[]; };")
+    assert messages("struct s { int a; }; struct t { struct s; int a; };") == ["PC1015"]
+    # The part of an address is a constant for Microsoft's compiler
+    check("extern int x; int a = (int)(long long)&x;")
+
+
+def test_assembler() -> None:
+    """`__asm { ... }` becomes GCC's `asm`, with a string for each line; its names are not looked up."""
+    source = """
+#define BREAK __asm int 3
+int f(int a) {
+    __asm {
+        mov eax, a   ; a comment
+        push offset "b"
+      l: jmp l __asm nop
+    }
+    __asm mov a, eax
+    __asm { } ;
+    if (a) BREAK
+    else __asm { nop }
+    __asm__("nop"); __asm volatile ("nop");
+    __asm ret }
+"""
+    text = polycparser.preprocess(source, target=X86_64_WINDOWS).text
+    want = [r'__asm ( "mov eax, a\n" "push offset \"b\"\n" "l: jmp l\n" "nop\n" ) ;', r'__asm ( "mov a, eax\n" ) ;', r'__asm ( "\n" ) ;',
+            r'if (a) __asm ( "int 3\n" ) ;', r'else __asm ( "nop\n" ) ;', '__asm__("nop"); __asm volatile ("nop");', r'__asm ( "ret\n" ) ; }']
+    got = " ".join(line for line in text.split("\n") if not line.startswith("#")).split()
+    assert " ".join(want).split() == got[got.index("__asm"):], got
+    check(source)
+    try:
+        polycparser.preprocess("int f(void) { __asm { nop ", target=X86_64_WINDOWS)
+    except polycparser.PreprocessError as e:
+        assert "missing '}' of an __asm block" in str(e)
+    else:
+        raise AssertionError("no '}'")
+
+
 def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):
