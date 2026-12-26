@@ -317,6 +317,37 @@ def test_flexible_and_duplicate_members() -> None:
     check("extern int x; int a = (int)(long long)&x;")
 
 
+def test_assembler() -> None:
+    """`__asm { ... }` becomes GCC's `asm`, with a string for each line; its names are not looked up."""
+    source = """
+#define BREAK __asm int 3
+int f(int a) {
+    __asm {
+        mov eax, a   ; a comment
+        push offset "b"
+      l: jmp l __asm nop
+    }
+    __asm mov a, eax
+    __asm { } ;
+    if (a) BREAK
+    else __asm { nop }
+    __asm__("nop"); __asm volatile ("nop");
+    __asm ret }
+"""
+    text = polycparser.preprocess(source, target=X86_64_WINDOWS).text
+    want = [r'__asm ( "mov eax, a\n" "push offset \"b\"\n" "l: jmp l\n" "nop\n" ) ;', r'__asm ( "mov a, eax\n" ) ;', r'__asm ( "\n" ) ;',
+            r'if (a) __asm ( "int 3\n" ) ;', r'else __asm ( "nop\n" ) ;', '__asm__("nop"); __asm volatile ("nop");', r'__asm ( "ret\n" ) ; }']
+    got = " ".join(line for line in text.split("\n") if not line.startswith("#")).split()
+    assert " ".join(want).split() == got[got.index("__asm"):], got
+    check(source)
+    try:
+        polycparser.preprocess("int f(void) { __asm { nop ", target=X86_64_WINDOWS)
+    except polycparser.PreprocessError as e:
+        assert "missing '}' of an __asm block" in str(e)
+    else:
+        raise AssertionError("no '}'")
+
+
 def main() -> None:
     for name, test in list(globals().items()):
         if name.startswith("test_"):

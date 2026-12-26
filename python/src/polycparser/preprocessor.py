@@ -487,6 +487,30 @@ class _Reader:
         return tok.bol or tok.kind == EOF
 
 
+class _Assembly:
+    """A block or line of Microsoft's inline assembler that is read."""
+
+    def __init__(self, start: Token) -> None:
+        self.start = start  # `__asm`
+        self.opened: Token | None = None  # `{`
+        self.closed: Token | None = None  # `}`
+        self.depth = 0
+        self.lines: list[list[Token]] = []
+        self.new_line = True
+        self.comment = False  # after `;`
+
+    def add(self, tok: Token) -> None:
+        if tok.bol and not tok.from_macro:
+            self.new_line, self.comment = True, False
+        if tok.text == ";" or self.comment:
+            self.comment = True
+            return
+        if self.new_line:
+            self.lines.append([])
+            self.new_line = False
+        self.lines[-1].append(tok)
+
+
 class _Cond:
     __slots__ = ("tok", "taken", "else_seen")
 
@@ -707,6 +731,7 @@ class Preprocessor:
         self.entered: set[str] = set()
         self.marker_names: dict[int, list[str]] = {}
         self.poisoned: set[str] = set()
+        self.asm: _Assembly | None = None
         self.pushed_macros: dict[str, list[Macro | None]] = {}
         self.assertions: dict[str, set[str]] = {}
         self.includes: list[str] = []
@@ -1376,7 +1401,67 @@ class Preprocessor:
                     continue
                 if tok.text in self.poisoned and not tok.from_macro:
                     self._error(f'attempt to use poisoned "{tok.text}"', tok)
+            if self.microsoft and (self.asm is not None or tok.kind == IDENT and tok.text in ("__asm", "_asm")) and self._assembly(tok):
+                continue
             self._emit(tok)
+        if self.asm is not None:
+            self._end_assembly(None)
+
+    def _assembly(self, tok: Token) -> bool:
+        """Take a token of Microsoft's `__asm { ... }` or `__asm mov eax, 1`, which becomes `__asm("mov eax, 1\\n");`. False: it is of something else."""
+        a = self.asm
+        if a is None:
+            self.asm = _Assembly(tok)
+            return True
+        if not a.opened and not a.lines:
+            if tok.text == "{":
+                a.opened, a.depth = tok, 1
+                return True
+            if tok.text in ("(", "volatile", "__volatile__", "goto", "inline", "__inline__") or tok.kind == STRING:
+                self.asm = None  # GCC's
+                self._emit(a.start)
+                return False
+        again = tok.kind == IDENT and tok.text in ("__asm", "_asm")
+        if a.opened and a.closed is None:
+            a.depth += (tok.text == "{") - (tok.text == "}")
+            if a.depth == 0:
+                a.closed = tok
+            elif again:
+                a.new_line = True
+            else:
+                a.add(tok)
+            return True
+        if a.opened:
+            pass  # after it
+        elif a.lines and not (tok.bol and not tok.from_macro or again or tok.text == "}"):
+            a.add(tok)
+            return True
+        elif not a.lines and not again and tok.text not in ("}", ";"):
+            a.add(tok)
+            return True
+        self._end_assembly(tok)
+        return tok.kind == IDENT and tok.text in ("__asm", "_asm") and self._assembly(tok)
+
+    def _end_assembly(self, then: Token | None) -> None:
+        a, self.asm = t.cast(_Assembly, self.asm), None
+        if a.closed is None and a.opened:
+            self._error("missing '}' of an __asm block", a.start)
+
+        def at(like: Token, kind: int, text: str) -> None:
+            k = like.copy()
+            k.kind, k.text = kind, text
+            self._emit(k)
+        at(a.start, IDENT, "__asm")
+        last = a.opened or a.start
+        at(last, PUNCT, "(")
+        for toks in a.lines or [[]]:
+            text = self._stringize([k for k in toks if k.kind != LINE], last).text
+            last = toks[0] if toks else last
+            at(last, STRING, text[:-1] + '\\n"')
+        last = a.closed or last
+        at(last, PUNCT, ")")
+        if then is None or then.text != ";":
+            at(last, PUNCT, ";")
 
     def _cxx_comment(self, r: _Reader, tok: Token) -> bool:
         """At a `//` comment in C89 or C94 (see _lex): report it (once per file) and skip it."""
