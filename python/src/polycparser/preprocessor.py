@@ -1408,6 +1408,8 @@ class Preprocessor:
             self._end_line(len(f.name) + 8)
             if self.out_col:
                 self.out.append("\n")
+            elif self.origins:
+                self.origins.pop()  # the line after a #pragma, which the marker takes
             flags = self.marker_flag + (" 3" if f.system else "")
             # Entering a file: its marker says line 1 (as GCC), then blank lines lead to the token
             start = 1 if self.marker_flag == " 1" and 1 <= line <= 9 else line
