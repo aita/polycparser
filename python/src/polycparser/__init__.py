@@ -219,7 +219,8 @@ def _parse_preprocessed(pre: Preprocessed | None, text: str, filename: str, std:
         return c.TranslationUnit(dialect, c.FrozenList())
     typed = None
     if checks.types is not False:
-        typed = types.check(unit, None if checks.types is True else checks.types)
+        asked = isinstance(checks.types, TypeInfo)
+        typed = types.check(unit, checks.types if isinstance(checks.types, TypeInfo) else None, conversions=asked)
     if checks.check or typed is not None:
         found = semantics.check(unit, text=text, filename=filename, origin=pre.origin if pre is not None else None,
                                 reports=reports if checks.check else (), werror=checks.werror is True, type_reports=typed.reports if typed is not None else (),

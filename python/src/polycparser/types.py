@@ -3,13 +3,14 @@
     unit = polycparser.parse_file("hello.c")
     info = polycparser.types.check(unit)
     info.type_of(expr)       # the Type of an expression of unit
+    info.symbol_of(node)     # what a name refers to, or a declaration declares
     info.reports             # what the types do not allow, as GCC reports it
 
     unit = polycparser.parse_file("hello.c", types=True)   # raises CSemanticError for the errors
 
 The types are those of GCC for x86-64 Linux: int has 32 bits, long and pointers 64, long double
 is the x87 format, char is signed. The type of an expression is that before the conversions of its
-context: the type of an array's name is an Array.
+context: the type of an array's name is an Array. TypeInfo.conversions_of has those conversions.
 
 What the checker does not know has the type Unknown, and causes no reports: a builtin function
 that it has no signature of, and all that follows from an error reported already.
@@ -27,8 +28,8 @@ from . import _builtins, c
 from ._safety import AST_DEPTH, recursion_limit
 
 __all__ = [
-    "Array", "Complex", "Enum", "EnumDecl", "Floating", "Function", "Integer", "Member", "NullptrT", "Pointer", "Record",
-    "RecordDecl", "Report", "Type", "TypeInfo", "Unknown", "Vector", "Void", "alignof", "check", "compatible", "sizeof",
+    "Array", "Complex", "Conversion", "Enum", "EnumDecl", "Floating", "Function", "Integer", "Member", "NullptrT", "Pointer", "Record",
+    "RecordDecl", "Report", "Symbol", "Type", "TypeInfo", "Unknown", "Vector", "Void", "alignof", "check", "compatible", "converted", "sizeof",
 ]
 
 # ---------------------------------------------------------------- Types
@@ -187,6 +188,8 @@ class EnumDecl:
     tag: str | None
     underlying: Integer | None = None  # None: not complete
     fixed: bool = False
+    #: The enumerators and their values (None: not known), once complete
+    values: dict[str, int | None] = dataclasses.field(default_factory=dict, repr=False)
 
 
 @dataclasses.dataclass(unsafe_hash=True, slots=True)
@@ -515,20 +518,127 @@ class Report:
     loc: c.Loc
 
 
+class Symbol:
+    """What a name is declared as: a variable, a parameter, a function, a typedef name or an enumerator.
+
+    Declarations of one thing at file scope have one Symbol. A declaration in a block of something with linkage has a
+    Symbol of its own: those with a linkage and the same name are the same thing."""
+
+    __slots__ = ("align", "auto", "defined", "implicit", "inline", "kind", "linkage", "linked", "loc", "name", "node", "reg", "thread", "ty", "val")
+
+    def __init__(self, kind: str, ty: Type, val: int | None = None, name: str = "", node: t.Any = None, loc: c.Loc = c.NO_LOC) -> None:
+        self.kind = kind  #: "variable" (or a function), "parameter", "typedef" or "enumerator"
+        self.name = name
+        self.ty = ty
+        self.val = val
+        #: The part of the tree that declares it (the definition, if there is one): an InitDeclarator, a Param, a
+        #: FunctionDef or an Enumerator. None: a builtin, a function that is only called, a parameter without a declaration
+        self.node = node
+        self.loc = loc
+        self.align = 0  #: the alignment that the declaration asks for, 0 if none
+        self.reg = False
+        self.auto = False  # with automatic storage
+        self.implicit = False  #: a function that was called before a declaration
+        self.linked = False  # with linkage: its declarations in other scopes are of the same thing
+        self.linkage = ""  #: "external", "internal" or "" for none
+        self.thread = False  #: a variable of each thread
+        self.defined = False  #: with a definition (not for `int x;` at file scope, a tentative one)
+        self.inline = ""  # of a function definition: "inline", "extern" if another definition may follow, "" if neither
+
+    @property
+    def type(self) -> Type:
+        """Its type; of an array, with the length that its initializer gives."""
+        return self.ty
+
+    @property
+    def value(self) -> int | None:
+        """The value of an enumerator, or of a constexpr variable with an integer type."""
+        return self.val
+
+    @property
+    def static(self) -> bool:
+        """Whether it is a variable that lives as long as the program (or its thread)."""
+        return self.kind == "variable" and not self.auto and not isinstance(self.ty, Function)
+
+    def __repr__(self) -> str:
+        return f"<Symbol {self.kind} {self.name}: {self.ty}>"
+
+
+class Conversion(t.NamedTuple):
+    """An implicit conversion of a value.
+
+    kind: "load" (the value of an lvalue: without qualifiers; of a bit-field, a type with its width), "decay" (of an array or
+    function to a pointer), "arithmetic" (the integer promotions and the usual arithmetic conversions, and of null
+    pointer constants and pointers in `==` and `?:`), "assign" (to what is assigned, initialized, returned or passed to)
+    or "argument" (the promotions of an argument without a parameter)."""
+
+    kind: str
+    type: Type
+
+
+#: A part of an object: a member, or the first and the last index of elements
+Step = t.Union[Member, tuple[int, int]]
+
+
 class TypeInfo:
     """The types of a translation unit: the result of check, or what the option `types` of polycparser.parse fills.
 
-    unit: the translation unit (None: not checked yet). reports: what the types do not allow."""
+    unit: the translation unit (None: not checked yet). reports: what the types do not allow. symbols: the names at
+    the end of the file. tags: the structs, unions and enums there. The methods take nodes of the unit (the
+    objects, not equal ones)."""
 
     def __init__(self) -> None:
         self.unit: c.TranslationUnit | None = None
         self.reports: list[Report] = []
+        self.symbols: dict[str, Symbol] = {}
+        self.tags: dict[str, RecordDecl | EnumDecl] = {}
         self._types: dict[int, Type] = {}
+        self._values: dict[int, int] = {}
+        self._conversions: dict[int, list[tuple[str, Type]]] = {}
+        self._computed: dict[int, Type] = {}
+        self._selected: dict[int, c.Expr] = {}
+        self._symbols: dict[int, Symbol] = {}
+        self._parameters: dict[int, tuple[Symbol | None, ...]] = {}
+        self._places: dict[int, tuple[Step, ...]] = {}
 
-    def type_of(self, expr: c.Expr) -> Type:
-        """The type of an expression of the unit (this object, not an equal one). Unknown for one that was not looked
-        at, such as an argument of an attribute."""
-        return self._types.get(id(expr), UNKNOWN)
+    def type_of(self, node: c.Expr | c.TypeName | c.Declaration) -> Type:
+        """The type of an expression, that a type name names, or that the specifiers of a declaration do. Unknown for one
+        that was not looked at, such as an argument of an attribute."""
+        return self._types.get(id(node), UNKNOWN)
+
+    def value_of(self, expr: c.Expr) -> int | None:
+        """The value of an expression with an integer type, where it is known when compiling: that of an integer constant
+        expression, and of what GCC folds as one. Before the conversions of its context. None: not known."""
+        return self._values.get(id(expr))
+
+    def conversions_of(self, expr: c.Expr) -> tuple[Conversion, ...]:
+        """The implicit conversions of an expression's value, in order. () if there are none, as for the operand of
+        sizeof and the left one of `=`, and a string literal that initializes an array. For the left operand of `+=`,
+        those before the operation."""
+        return tuple(Conversion(*x) for x in self._conversions.get(id(expr), ()))
+
+    def computed_type_of(self, expr: c.AssignExpr) -> Type:
+        """The type of what `a += b` assigns, before it is converted to that of a. Of `a = b`: Unknown."""
+        return self._computed.get(id(expr), UNKNOWN)
+
+    def selected_of(self, expr: c.Expr) -> c.Expr | None:
+        """The expression that a `_Generic` or `__builtin_choose_expr` stands for."""
+        return self._selected.get(id(expr))
+
+    def symbol_of(self, node: c.Ident | c.TypedefName | c.InitDeclarator | c.Param | c.FunctionDef | c.Enumerator) -> Symbol | None:
+        """What a name refers to, or what a declarator, parameter, function definition or enumerator declares. None for a
+        builtin function without a declaration, and a name that is not declared."""
+        return self._symbols.get(id(node))
+
+    def parameters_of(self, function: c.FunctionDef) -> tuple[Symbol | None, ...]:
+        """The parameters of a function definition; None for one without a name."""
+        return self._parameters.get(id(function), ())
+
+    def place_of(self, init: c.Init) -> tuple[Step, ...] | None:
+        """Which part of the object an item of an initializer list initializes: the way to it from the object that the list
+        is for, as members (the anonymous ones too) and ranges of elements. () for the whole object, as in `int x = { 1 };`.
+        None if there is none (an excess element). Later items replace what earlier ones gave."""
+        return self._places.get(id(init))
 
 
 #: The codes of the reports, and their names
@@ -575,13 +685,18 @@ def is_warning(code: str) -> bool:
     return code > "PC1050"
 
 
-def check(unit: c.TranslationUnit, info: TypeInfo | None = None) -> TypeInfo:
-    """The types of the expressions of unit, and what they do not allow, in info (by default a new TypeInfo)."""
+def check(unit: c.TranslationUnit, info: TypeInfo | None = None, *, conversions: bool = True) -> TypeInfo:
+    """The types of the expressions of unit, and what they do not allow, in info (by default a new TypeInfo).
+    conversions: whether to note what conversions_of tells, which takes a third of the time."""
     info = info if info is not None else TypeInfo()
     with recursion_limit(AST_DEPTH):
-        checker = _Checker(unit)
+        checker = _Checker(unit, conversions)
         checker.run()
-    info.unit, info.reports, info._types = unit, checker.reports, checker.types
+    info.unit, info.reports, info._types, info._values = unit, checker.reports, checker.types, checker.values
+    info._conversions, info._computed, info._selected = checker.conversions, checker.computed, checker.selected
+    info._symbols, info._parameters, info._places = checker.symbols, checker.parameters, checker.places
+    info.symbols = {n: s for n, s in checker.globals.items() if n not in _PREDEFINED}
+    info.tags = dict(checker.tags[0])
     return info
 
 
@@ -591,7 +706,7 @@ def check(unit: c.TranslationUnit, info: TypeInfo | None = None) -> TypeInfo:
 class _V:
     """What is known of an expression beside its type."""
 
-    __slots__ = ("bits", "folded", "lv", "nc", "null_ptr", "reg", "ty", "val", "var")
+    __slots__ = ("at", "bits", "expr", "folded", "lv", "nc", "null_ptr", "reg", "ty", "val", "var")
 
     def __init__(self, ty: Type, lv: bool = False, val: int | None = None, nc: bool = False) -> None:
         self.ty = ty
@@ -603,6 +718,8 @@ class _V:
         self.folded = False  # val is not that of a constant expression, though GCC knows it
         self.reg = False  # in a register variable
         self.bits: int | None = None  # a bit-field with this width
+        self.expr: c.Expr | None = None  # the expression that it is the value of,
+        self.at = 0  # after so many of its conversions
 
     @property
     def null(self) -> bool:
@@ -610,28 +727,12 @@ class _V:
         return self.null_ptr or self.val == 0 and _integral(self.ty) and not self.folded
 
 
-class _Sym:
-    __slots__ = ("align", "auto", "defined", "implicit", "inline", "kind", "linked", "reg", "ty", "val")
-
-    def __init__(self, kind: str, ty: Type, val: int | None = None) -> None:
-        self.kind = kind  # "var", "typedef", "enumerator"
-        self.ty = ty
-        self.val = val
-        self.align = 0  # of a typedef: if it changes the alignment
-        self.reg = False
-        self.auto = False  # with automatic storage
-        self.implicit = False  # a function that was called before a declaration
-        self.linked = False  # with linkage: its declarations in other scopes are of the same thing
-        self.defined = False
-        self.inline = ""  # of a function definition: "inline", "extern" if another definition may follow, "" if neither
-
-
 #: The variably modified declarations in scope: the last one, and those before it
 _VM = tuple[t.Any, str]
 _BAD = _V(UNKNOWN)
 _T = t.TypeVar("_T")
 _IMPLICIT = Function(INT, None)
-_Names = dict[str, _Sym]
+_Names = dict[str, Symbol]
 _Tags = dict[str, RecordDecl | EnumDecl]
 
 
@@ -644,7 +745,8 @@ def _va_list() -> Type:
 
 
 _VA_LIST = _va_list()
-_VA_TAG = t.cast(Record, _VA_LIST.of).decl  # type: ignore[attr-defined]
+_VA_TAG = t.cast(Record, t.cast(Array, _VA_LIST).of).decl
+_PREDEFINED = {"__builtin_va_list": _VA_LIST, "__int128_t": INT128, "__uint128_t": UINT128}
 _WORDS = {"void": VOID, "char": CHAR, "int": INT, "long": LONG, "llong": LLONG, "ulong": ULONG, "ullong": ULLONG, "uint": UINT, "ushort": USHORT,
           "uchar": UCHAR, "u128": UINT128, "double": DOUBLE, "float": FLOAT, "ldouble": LDOUBLE, "_Bool": BOOL, "va_list": _VA_LIST,
           "_Decimal32": _EXT_FLOATS["_Decimal32"], "_Decimal64": _EXT_FLOATS["_Decimal64"], "_Decimal128": _EXT_FLOATS["_Decimal128"]}
@@ -838,6 +940,11 @@ def _wrap(ty: Type, n: int) -> int:
     return n - (1 << ty.bits) if ty.signed and n >> ty.bits - 1 else n
 
 
+def converted(value: int, ty: Type) -> int:
+    """An integer converted to an integer type (or an enum, or _Bool)."""
+    return _wrap(ty, value)
+
+
 def _void_ptr(ty: Type) -> bool:
     return isinstance(ty, Pointer) and isinstance(ty.to, Void)
 
@@ -875,15 +982,22 @@ _OP = {
 
 
 class _Checker:
-    def __init__(self, unit: c.TranslationUnit) -> None:
+    def __init__(self, unit: c.TranslationUnit, noting: bool) -> None:
         self.unit = unit
+        self.noting = noting  # of conversions: values know their expression
         self.reports: list[Report] = []
         self.types: dict[int, Type] = {}
         self.c89 = unit.dialect.std is c.Edition.C89
         self.c23 = unit.dialect.std is c.Edition.C23
         self.gnu = unit.dialect.gnu
-        self.globals: _Names = {"__builtin_va_list": _Sym("typedef", _VA_LIST), "__int128_t": _Sym("typedef", INT128),
-                                "__uint128_t": _Sym("typedef", UINT128)}
+        self.values: dict[int, int] = {}
+        self.conversions: dict[int, list[tuple[str, Type]]] = {}
+        self.computed: dict[int, Type] = {}
+        self.selected: dict[int, c.Expr] = {}
+        self.symbols: dict[int, Symbol] = {}
+        self.parameters: dict[int, tuple[Symbol | None, ...]] = {}
+        self.places: dict[int, tuple[Step, ...]] = {}
+        self.globals: _Names = {n: Symbol("typedef", ty, name=n) for n, ty in _PREDEFINED.items()}
         self.names: list[_Names] = [self.globals]
         self.externals: _Names = {}  # the last declaration of each name with linkage, in any scope
         self.tags: list[_Tags] = [{}]
@@ -892,7 +1006,7 @@ class _Checker:
         self.pack: list[int] = [0]
         self.vms: list[_VM | None] = [None]  # beside names: the last variably modified declaration in scope
         self.switch: _Switch | None = None
-        self.tentative: list[tuple[str, _Sym, c.Loc]] = []
+        self.tentative: list[tuple[str, Symbol, c.Loc]] = []
         self.undeclared: set[str] = set()  # reported at file scope
         self.checked: set[int] = set()  # the attributes whose arguments attribute() has checked
         self.attr_values: dict[int, _V] = {}
@@ -921,7 +1035,7 @@ class _Checker:
         self.names.pop()
         self.tags.pop()
 
-    def lookup(self, name: str) -> _Sym | None:
+    def lookup(self, name: str) -> Symbol | None:
         for scope in reversed(self.names):
             s = scope.get(name)
             if s is not None:
@@ -1275,6 +1389,8 @@ class _Checker:
                     match x:
                         case c.TypedefName(name):
                             sym = self.lookup(name)
+                            if sym is not None:
+                                self.symbols[id(x)] = sym
                             ty = sym.ty if sym is not None and sym.kind == "typedef" else UNKNOWN
                             type_align = sym.align if sym is not None else 0
                             if type_align and isinstance(ty, Array):
@@ -1525,7 +1641,9 @@ class _Checker:
                     ty = INT
                 elif item.value is None or not isinstance(ty, Integer):
                     ty = UINT if 0 <= value < 1 << 32 else LONG if value < 1 << 63 else ULONG
-            s = _Sym("enumerator", d.underlying if d.fixed and d.underlying else ty, value)
+            s = Symbol("enumerator", d.underlying if d.fixed and d.underlying else ty, value, item.name, item, self.loc_of(item))
+            self.symbols[id(item)] = s
+            d.values[item.name] = value
             syms.append(s)
             self.names[-1][item.name] = s
         mode = after.get("mode") or self.attributes(x.attrs).get("mode")
@@ -1560,6 +1678,7 @@ class _Checker:
         if n.decl is not None:
             ty = self.declarator(n.decl, ty)[1]
         self.waiting = waiting
+        self.types[id(n)] = ty
         return ty
 
     def declarator(self, d: c.Declarator, ty: Type) -> tuple[str | None, Type]:
@@ -1673,9 +1792,10 @@ class _Checker:
             types.append(ty)
             names.append(name)
             if name is not None:
-                s = _Sym("var", ty)
+                s = Symbol("parameter", ty, name=name, node=p, loc=self.loc_of(p.decl))
                 s.auto = s.defined = True
                 s.reg = "Register" in storage
+                self.symbols[id(p)] = s
                 self.names[-1][name] = s
         self.waiting = waiting
         self.params = (self.names.pop(), self.tags.pop(), names)
@@ -1704,6 +1824,7 @@ class _Checker:
         attrs = self.attributes(d.attrs)
         if attrs:
             base = self.with_attributes(base, attrs)
+        self.types[id(d)] = base
         at_file = len(self.names) == 1
         if not d.inits:
             self.waiting.clear()
@@ -1726,25 +1847,29 @@ class _Checker:
                     if old is not None and old.kind == "typedef" and not compatible(old.ty, ty):
                         self.error("PC1011", loc, f"conflicting types for '{name}'; have '{ty}'")
                     if isinstance(ty, Array) and ty.vla or old is None or not isinstance(old.ty, Array) or old.ty.length is None:
-                        s = self.names[-1][name] = _Sym("typedef", ty)
+                        s = self.names[-1][name] = Symbol("typedef", ty, name=name, node=x, loc=loc)
                         aligned = [self.alignment(a["aligned"]) for a in (attrs, own) if "aligned" in a]
                         s.align = max([align, *aligned]) or (type_align if _element(ty) is base else 0)
                         if old is not None:
                             s.align = max(s.align, old.align)
                         self.modified(name, ty)
+                    self.symbols[id(x)] = self.names[-1][name]
                 continue
             if "AutoType" in storage or self.c23 and "Auto" in storage and not self.has_type(d.specs):
                 v = self.expr(x.init.value) if isinstance(x.init, c.IExpr) else _BAD
                 ty = qualified(unqualified(self.rvalue(v).ty), base.quals)
-                self.declare(name, ty, storage, loc, True)
+                self.declare(name, ty, storage, loc, True, x)
                 self.modified(name, ty)
                 continue
-            self.variable(name, ty, storage, x.init, loc, at_file)
+            s = self.variable(name, ty, storage, x, loc, at_file)
+            s.align = max([s.align, align, *(self.alignment(a["aligned"]) for a in (attrs, own) if "aligned" in a)]) or (
+                type_align if _element(ty) is base else 0)
 
     def has_type(self, specs: t.Iterable[c.Spec]) -> bool:
         return any(isinstance(s, c.SType) for s in specs)
 
-    def declare(self, name: str, ty: Type, storage: set[str], loc: c.Loc, defines: bool, nested: bool = False, implicit: bool = False) -> _Sym:
+    def declare(self, name: str, ty: Type, storage: set[str], loc: c.Loc, defines: bool, node: t.Any, nested: bool = False,
+                implicit: bool = False) -> Symbol:
         """Enter a variable or function, which must fit its other declarations. nested: a function defined in a function;
         implicit: a function without a type."""
         scope = self.names[-1]
@@ -1757,24 +1882,30 @@ class _Checker:
         visible = old is not None
         if linked:
             old = old or self.externals.get(name)
-        if old is not None and old.kind == "var" and linked:
+        if old is not None and old.kind == "variable" and linked:
             implicit = implicit or old.implicit
             if implicit and isinstance(old.ty, Function) and isinstance(ty, Function) and (
                     isinstance(old.ty.returns, Void) or isinstance(ty.returns, Void)):
                 # (GCC only warns, if either was declared without a type)
-                s = _Sym("var", ty)
+                s = Symbol("variable", ty, name=name)
             elif not compatible(old.ty, ty) or not self.old_style_fits(old.ty, ty):
                 self.error("PC1011", loc, f"conflicting types for '{name}'; have '{ty}'")
-                s = _Sym("var", ty)
+                s = Symbol("variable", ty, name=name)
             else:
-                s = _Sym("var", ty) if len(self.names) > 1 else old
+                s = Symbol("variable", ty, name=name) if len(self.names) > 1 else old
                 s.ty = composite(ty, old.ty) if visible else ty
+            s.linkage, s.align, s.thread = old.linkage, old.align, old.thread
             s.defined = old.defined or defines
         else:
-            s = _Sym("var", ty)
+            s = Symbol("variable", ty, name=name)
             s.defined = defines
+        if s.node is None or defines:
+            s.node, s.loc = node, loc
+        self.symbols[id(node)] = s
+        s.thread = s.thread or "ThreadLocal" in storage or "GnuThread" in storage
         s.linked = linked
         if linked:
+            s.linkage = s.linkage or ("internal" if "Static" in storage or "Constexpr" in storage else "external")
             self.externals[name] = s
         s.auto = not linked and "Static" not in storage and "Constexpr" not in storage
         s.reg = "Register" in storage
@@ -1796,24 +1927,23 @@ class _Checker:
     #: Whether there was a definition in the style of K&R, whose parameters are not known here
     defined_old = False
 
-    def variable(self, name: str, ty: Type, storage: set[str], init: c.Initializer | None, loc: c.Loc, at_file: bool) -> None:
+    def variable(self, name: str, ty: Type, storage: set[str], node: c.InitDeclarator, loc: c.Loc, at_file: bool) -> Symbol:
+        init = node.init
         if "Constexpr" in storage:
             ty = qualified(ty, CONST)
         if isinstance(ty, Function):
             if init is not None:
                 self.error("PC1013", loc, f"function '{name}' is initialized like a variable")
-            self.declare(name, ty, storage, loc, False)
-            return
+            return self.declare(name, ty, storage, loc, False, node)
         if isinstance(ty, Void):
             if init is not None or "Extern" not in storage and (not at_file or "Static" in storage):  # (GCC accepts `void x;` in a file)
                 self.error("PC1015", loc, f"variable or field '{name}' declared void")
                 ty = UNKNOWN
-            self.declare(name, ty, storage, loc, False)
-            return
+            return self.declare(name, ty, storage, loc, False, node)
         if self.old_params:
             ty = self.adjusted(ty)
         external = "Extern" in storage
-        s = self.declare(name, ty, storage, loc, init is not None)
+        s = self.declare(name, ty, storage, loc, init is not None or not at_file and not external, node)
         ty = s.ty
         self.modified(name, ty)
         static = at_file or "Static" in storage or "Constexpr" in storage or external
@@ -1842,8 +1972,9 @@ class _Checker:
             self.error("PC1003", loc, what)
             s.ty = UNKNOWN
         if "Constexpr" in storage and isinstance(init, c.IExpr) and _integral(ty):
-            v = self.expr(init.value).val
+            v = self.values.get(id(init.value))
             s.val = None if v is None else _wrap(ty, v)
+        return s
 
     def modified(self, name: str, ty: Type) -> None:
         """Note a declaration in a block that a jump must not pass, if its type is variably modified."""
@@ -1853,8 +1984,8 @@ class _Checker:
                 return
             ty = ty.of if isinstance(ty, Array) else ty.to if isinstance(ty, Pointer) else ty.returns
 
-    def redefine(self, name: str, own: _Sym, old: _Sym | None, inline: str, loc: c.Loc) -> None:
-        """A definition of a function at file scope, after the declaration old. inline: as in _Sym."""
+    def redefine(self, name: str, own: Symbol, old: Symbol | None, inline: str, loc: c.Loc) -> None:
+        """A definition of a function at file scope, after the declaration old. inline: as in Symbol."""
         if old is not None and old.defined and (old.inline or inline) and (old.inline != "extern" or inline == "extern"):
             # (The checks of the grammar report the others)
             self.error("PC1020", loc, f"redefinition of '{name}'")
@@ -1863,7 +1994,7 @@ class _Checker:
     def function(self, f: c.FunctionDef) -> None:
         base, storage, _ = self.specifiers(f.specs)
         self.params = None
-        own: _Sym | None = None
+        own: Symbol | None = None
         name, ty = self.declarator(f.decl, base)
         # The parameters are those of the declarator next to the name, which is read last
         params = self.params_of(f.decl)
@@ -1873,7 +2004,7 @@ class _Checker:
         self.of_function(ty)
         if name is None or not isinstance(ty, Function):
             if name is not None:
-                self.declare(name, UNKNOWN, storage, f.loc, True)
+                self.declare(name, UNKNOWN, storage, f.loc, True, f)
             returns: Type = UNKNOWN
         else:
             returns = ty.returns
@@ -1883,10 +2014,10 @@ class _Checker:
             if ty.params is None or f.old_params:
                 self.defined_old = True
             old = self.globals.get(name)
-            before = None if old is None else _Sym(old.kind, old.ty)
+            before = None if old is None else Symbol(old.kind, old.ty)
             if old is not None and before is not None:
                 before.defined, before.inline = old.defined, old.inline
-            own = self.declare(name, ty, storage | {"Static"} if len(self.names) > 1 else storage, f.loc, True, len(self.names) > 1, not self.has_type(f.specs))
+            own = self.declare(name, ty, storage | {"Static"} if len(self.names) > 1 else storage, f.loc, True, f, len(self.names) > 1, not self.has_type(f.specs))
             if len(self.names) == 1:
                 gnu = "gnu_inline" in attrs or "gnu_inline" in self.attributes(_own(f.specs))
                 inline = "inline" if gnu or any(isinstance(x, c.SFunc) and _name(x.spec) == "Inline" for x in f.specs) else ""
@@ -1906,11 +2037,12 @@ class _Checker:
             for n in order:
                 s = self.names[-1].get(n) if n is not None else None
                 if n is not None and s is None:
-                    s = self.names[-1][n] = _Sym("var", INT)
+                    s = self.names[-1][n] = Symbol("parameter", INT, name=n)
                 if s is not None:
                     given.append(s.ty)
                     s.ty = self.adjusted(s.ty)
                     s.auto = s.defined = True
+                    s.kind, s.linkage, s.linked = "parameter", "", False
                     if not is_complete(s.ty):
                         self.error("PC1003", f.loc, f"parameter '{n}' has incomplete type")
                         s.ty = UNKNOWN
@@ -1926,6 +2058,7 @@ class _Checker:
                     for n, a, b in zip(order, ps, given):
                         if not compatible(unqualified(a), unqualified(b)) and not compatible(unqualified(a), promoted(b) if _integral(b) else b):
                             self.error("PC1011", f.loc, f"argument '{n}' doesn't match prototype")
+            self.parameters[id(f)] = tuple(self.names[-1].get(n) if n is not None else None for n in order)
         (outer, switch), fn = (self.fn, self.switch), _Function(returns, not isinstance(ty, Function) or ty.variadic)
         self.fn, self.switch = fn, None
         self.items(f.body)
@@ -2003,6 +2136,7 @@ class _Checker:
                 self.error("PC1013", self.loc_of(items[0]), "designator in initializer for scalar type")
                 self.visit_init(x)
                 return None
+            self.places[id(items[0])] = ()
             self.initialize(ty, items[0].value, static)
             if len(items) > 1:
                 self.warn("PC1057", self.init_loc(items[1]), "excess elements in scalar initializer")
@@ -2014,6 +2148,7 @@ class _Checker:
             e = items[0].value.value
             v = self.expr(e)
             if self.string_for(ty, v, e):
+                self.places[id(items[0])] = ()
                 return t.cast(Array, v.ty).length
         return self.init_list(ty, items, static)
 
@@ -2053,18 +2188,36 @@ class _Checker:
     def child(self, ty: Type, i: int) -> Type:
         if isinstance(ty, (Array, Vector)):
             return ty.of
-        ms = [m for m in t.cast(Record, ty).decl.members or () if m.name is not None or m.bits is None]
-        return ms[i].type if i < len(ms) else UNKNOWN
+        m = self.member_at(t.cast(Record, ty), i)
+        return m.type if m is not None else UNKNOWN
+
+    def member_at(self, ty: Record, i: int) -> Member | None:
+        """The member that the part number i of an initializer list is for."""
+        ms = [m for m in ty.decl.members or () if m.name is not None or m.bits is None]
+        return ms[i] if i < len(ms) else None
+
+    def way(self, stack: list[list[t.Any]]) -> tuple[Step, ...]:
+        """The way to the part that is next."""
+        steps: list[Step] = []
+        for ty, i, more in stack:
+            if isinstance(ty, Record):
+                m = self.member_at(ty, i)
+                if m is not None:
+                    steps.append(m)
+            else:
+                steps.append((i - more, i))
+        return tuple(steps)
 
     def init_list(self, ty: Type, items: t.Sequence[c.Init], static: bool) -> int | None:
-        # Where the next initializer goes: the objects around it, each with the number of its next part
-        stack: list[list[t.Any]] = [[ty, 0]]
+        # Where the next initializer goes: the objects around it, each with the number of its next part, and how many
+        # before it a range of a designator has too
+        stack: list[list[t.Any]] = [[ty, 0, 0]]
         longest = 0
         excess = False
         for item in items:
             value = item.value
             if item.designators:
-                stack = [[ty, 0]]
+                stack = [[ty, 0, 0]]
                 excess = False
                 ok = True
                 for k, d in enumerate(item.designators):
@@ -2073,11 +2226,11 @@ class _Checker:
                         continue
                     if k:
                         inner = self.child(stack[-1][0], stack[-1][1])
-                        stack.append([inner, 0])
+                        stack.append([inner, 0, 0])
                     ok = self.designate(stack, d, lo, hi, item)
                 if not ok:
                     self.visit_init(value)
-                    stack = [[ty, 0]]
+                    stack = [[ty, 0, 0]]
                     excess = True
                     longest = -1
                     continue
@@ -2088,7 +2241,7 @@ class _Checker:
                 v = self.expr(e)
             while len(stack) > 1 and (n := self.children(stack[-1][0])) is not None and stack[-1][1] >= n:
                 stack.pop()
-                stack[-1][1] += 1
+                stack[-1][1:] = stack[-1][1] + 1, 0
             n = self.children(stack[0][0])
             if len(stack) == 1 and n is not None and stack[0][1] >= n or isinstance(stack[-1][0], Unknown):
                 if v is None:
@@ -2100,6 +2253,7 @@ class _Checker:
                 continue
             target = self.child(stack[-1][0], stack[-1][1])
             if v is None or e is None:
+                self.places[id(item)] = self.way(stack)
                 self.initialize(target, value, static)
             else:
                 # Without braces of its own, a value goes to the first scalar in the object, or to the whole of it if it fits
@@ -2113,14 +2267,16 @@ class _Checker:
                         break
                     if isinstance(target, Vector) and isinstance(unqualified(v.ty), Vector):
                         break
-                    stack.append([target, 0])
+                    stack.append([target, 0, 0])
                     target = self.child(target, 0)
+                if v is not _BAD:
+                    self.places[id(item)] = self.way(stack)
                 if static and v.nc:
                     self.error("PC1014", e.loc, "initializer element is not constant")
                 self.init_with(target, v, e)
             if longest >= 0:
                 longest = max(longest, stack[0][1] + 1)
-            stack[-1][1] += 1
+            stack[-1][1:] = stack[-1][1] + 1, 0
         return longest if longest >= 0 else None
 
     def designate(self, stack: list[list[t.Any]], d: c.Designator, lo: int | None, hi: int | None, item: c.Init) -> bool:
@@ -2139,7 +2295,7 @@ class _Checker:
                 return False
             for k, m in enumerate(way):
                 if k:
-                    stack.append([way[k - 1].type, 0])
+                    stack.append([way[k - 1].type, 0, 0])
                 ms = [z for z in t.cast(Record, stack[-1][0]).decl.members or () if z.name is not None or z.bits is None]
                 if stack[-1][0].decl.kind == "union":
                     # (As if it were the only member)
@@ -2156,7 +2312,7 @@ class _Checker:
         if ty.length is not None and (hi >= ty.length or lo < 0):
             self.error("PC1013", loc, "array index in initializer exceeds array bounds")
             return False
-        stack[-1][1] = hi
+        stack[-1][1:] = hi, hi - lo
         return True
 
     # ------------------------------------------------ Conversions
@@ -2173,6 +2329,10 @@ class _Checker:
             r.null_ptr = v.null_ptr
         else:
             return v
+        e = v.expr
+        if e is not None and not isinstance(ty, Unknown):
+            self.note(e, v.at, ("decay" if isinstance(ty, (Array, Function)) else "load", r.ty))
+            r.expr, r.at = e, v.at + 1
         return r
 
     def value(self, e: c.Expr) -> _V:
@@ -2203,6 +2363,7 @@ class _Checker:
         a, b = unqualified(ty), v.ty
         if isinstance(a, Unknown) or not self.not_void(v, loc):
             return
+        self.convert(v, a, "assign")
         if isinstance(a, (Integer, Enum, Floating, Complex)):
             if isinstance(b, (Integer, Enum, Floating, Complex)):
                 return
@@ -2279,8 +2440,28 @@ class _Checker:
 
     def expr(self, e: c.Expr) -> _V:
         v = self.exprs[type(e)](e)
-        self.types[id(e)] = v.ty
+        k = id(e)
+        self.types[k] = v.ty
+        if v.val is not None:
+            self.values[k] = v.val
+        if self.noting and v is not _BAD:  # (which there is only one of)
+            v.expr, v.at = e, 0
         return v
+
+    def convert(self, v: _V, ty: Type, kind: str = "arithmetic") -> None:
+        """Note an implicit conversion of a value, if it is one."""
+        e = v.expr
+        if e is None or v.ty is ty or v.ty == ty or isinstance(ty, Unknown) or isinstance(v.ty, Unknown):
+            return
+        self.note(e, v.at, (kind, ty))
+
+    def note(self, e: c.Expr, at: int, new: tuple[str, Type]) -> None:
+        old = self.conversions.get(id(e))
+        if old is None:
+            self.conversions[id(e)] = [new]
+        # (A value can be looked at again, or be an operand more than once)
+        elif len(old) <= at or old[at] != new:
+            old[at:] = [new]
 
     def e_Missing(self, e: c.Missing) -> _V:
         return _BAD
@@ -2301,6 +2482,7 @@ class _Checker:
                 self.fn.undeclared.add(name)
                 self.error("PC1001", e.loc, f"'{name}' undeclared (first use in this function)")
             return _BAD
+        self.symbols[id(e)] = s
         if s.kind == "enumerator":
             return _V(s.ty, val=s.val)
         if s.kind == "typedef":
@@ -2422,11 +2604,14 @@ class _Checker:
         ty = unqualified(self.rvalue(control).ty)
         chosen: _V | None = None
         default: _V | None = None
+        selected: c.Expr | None = None
         unsure = isinstance(ty, Unknown)
         seen: list[Type] = []
         for a in e.assocs:
             if isinstance(a, c.AssocDefault):
                 default = self.expr(a.value)
+                if chosen is None:
+                    selected = a.value
                 continue
             a = t.cast(c.AssocType, a)
             k = self.type_name(a.ty)
@@ -2440,9 +2625,11 @@ class _Checker:
             seen.append(k)
             v = self.expr(a.value)
             if chosen is None and not isinstance(k, Unknown) and compatible(k, ty):
-                chosen = v
+                chosen, selected = v, a.value
         if unsure:
             return _BAD
+        if selected is not None:
+            self.selected[id(e)] = selected
         if chosen is None and default is None:
             self.error("PC1016", e.control.loc, f"'_Generic' selector of type '{ty}' is not compatible with any association")
         return chosen or default or _BAD
@@ -2623,8 +2810,8 @@ class _Checker:
                     else:
                         self.warn("PC1051", f.loc, f"implicit declaration of function '{name}'")
                 known = _builtin(name, True)
-                s = before or _Sym("var", known if known is not None and not (compatible(known, _IMPLICIT) and self.old_style_fits(known, _IMPLICIT)) else _IMPLICIT)
-                s.implicit, s.linked = before is None or before.implicit, True
+                s = before or Symbol("variable", known if known is not None and not (compatible(known, _IMPLICIT) and self.old_style_fits(known, _IMPLICIT)) else _IMPLICIT, name=name)
+                s.implicit, s.linked, s.linkage = before is None or before.implicit, True, s.linkage or "external"
                 self.externals[name] = self.names[-1][name] = s
         callee = self.value(f)
         args = [self.expr(a) for a in e.args]
@@ -2668,7 +2855,9 @@ class _Checker:
                 of = f"argument {i + 1} of '{name}'" if name is not None else f"argument {i + 1}"
                 self.assign(p, v, a.loc, f"passing {of}", "", f"incompatible type for {of}")
             else:
-                self.not_void(self.rvalue(v), a.loc)
+                v = self.rvalue(v)
+                if self.not_void(v, a.loc):
+                    self.convert(v, DOUBLE if v.ty == FLOAT else promoted(v.ty), "argument")
 
     def call_builtin(self, name: str, e: c.Call) -> _V | None:
         """The call of a builtin whose type is not that of a function (as in check_builtin_function_arguments of GCC)."""
@@ -2722,6 +2911,7 @@ class _Checker:
                 if k.nc or not isinstance(k.ty, Unknown) and not _integral(k.ty):
                     self.error("PC1021", e.args[0].loc, f"first argument to '{name}' not a constant")
                 return _BAD
+            self.selected[id(e)] = e.args[1 if k.val else 2]
             return xs[1] if k.val else xs[2]
         if short == "constant_p":
             return _V(INT, val=1 if vs[0].val is not None else None)
@@ -3030,6 +3220,7 @@ class _Checker:
             self.error("PC1004", e.loc, f"wrong type argument to unary {'minus' if op == 'Neg' else 'plus'}")
             return _BAD
         ty = promoted(a.ty)
+        self.convert(a, ty)
         n = a.val
         if n is not None:
             n = _wrap(ty, -n if op == "Neg" else ~n if op == "BitNot" else n)
@@ -3053,7 +3244,7 @@ class _Checker:
         while isinstance(s, (c.Member, c.Index)) and not isinstance(s, c.PtrMember):
             s = s.base
         sym = self.lookup(s.name) if isinstance(s, c.Ident) else None
-        return _V(Pointer(x.ty), nc=x.nc or sym is not None and sym.auto and sym.kind == "var" and not isinstance(sym.ty, (Pointer, Function)))
+        return _V(Pointer(x.ty), nc=x.nc or sym is not None and sym.auto and sym.kind == "variable" and not isinstance(sym.ty, (Pointer, Function)))
 
     def measure(self, ty: Type, loc: c.Loc, what: str) -> bool:
         if isinstance(ty, Unknown):
@@ -3174,7 +3365,7 @@ class _Checker:
             return _BAD if op not in ("Eq", "Ne", "Lt", "Gt", "Le", "Ge") or isinstance(a.ty, Unknown) or isinstance(b.ty, Unknown) else _V(INT)
         p, q = a.ty, b.ty
         if isinstance(p, Vector) or isinstance(q, Vector):
-            return self.vectors(op, p, q, loc)
+            return self.vectors(op, a, b, loc)
         if op in ("Eq", "Ne", "Lt", "Gt", "Le", "Ge"):
             return self.compare(op, a, b, loc)
         if _arith(p) and _arith(q):
@@ -3184,6 +3375,8 @@ class _Checker:
                 self.error("PC1004", loc, "cannot mix operands of decimal floating and other floating types")
                 return _BAD
             ty = promoted(p) if op in ("Shl", "Shr") else _common(p, q)
+            self.convert(a, ty)
+            self.convert(b, promoted(q) if op in ("Shl", "Shr") else ty)
             return _V(ty, val=self.fold(op, ty, a.val, b.val), nc=nc or op in ("Div", "Mod") and b.val == 0 and _integral(ty))
         if op in ("Add", "Sub") and (isinstance(p, Pointer) and _integral(q) or op == "Add" and isinstance(q, Pointer) and _integral(p)):
             ptr = t.cast(Pointer, p if isinstance(p, Pointer) else q)
@@ -3237,12 +3430,17 @@ class _Checker:
             n = a & b if op == "BitAnd" else a | b if op == "BitOr" else a ^ b
         return _wrap(ty, n)
 
-    def vectors(self, op: str, p: Type, q: Type, loc: c.Loc) -> _V:
+    def vectors(self, op: str, a: _V, b: _V, loc: c.Loc) -> _V:
+        p, q = a.ty, b.ty
         if isinstance(p, Vector) and isinstance(q, Vector):
             if p.length != q.length or sizeof(p) != sizeof(q):
                 return self.invalid(op, p, q, loc)
         elif not _arith(q if isinstance(p, Vector) else p):
             return self.invalid(op, p, q, loc)
+        if not isinstance(q, Vector):
+            self.convert(b, p)
+        elif not isinstance(p, Vector):
+            self.convert(a, q)
         if op in ("Eq", "Ne", "Lt", "Gt", "Le", "Ge"):
             return _BAD
         floats = [isinstance(v.of if isinstance(v, Vector) else v, Floating) for v in (p, q)]
@@ -3258,8 +3456,10 @@ class _Checker:
             if op not in ("Eq", "Ne") and (isinstance(p, Complex) or isinstance(q, Complex)):
                 return self.invalid(op, p, q, loc)
             val = None
+            ty = _common(p, q)
+            self.convert(a, ty)
+            self.convert(b, ty)
             if a.val is not None and b.val is not None and _integral(p) and _integral(q):
-                ty = _common(p, q)
                 m, n = _wrap(ty, a.val), _wrap(ty, b.val)
                 val = int({"Eq": m == n, "Ne": m != n, "Lt": m < n, "Gt": m > n, "Le": m <= n, "Ge": m >= n}[op])
             return _V(INT, val=val, nc=nc)
@@ -3268,15 +3468,20 @@ class _Checker:
             if not (isinstance(x, (Void, Unknown)) or isinstance(y, (Void, Unknown)) or a.null or b.null):
                 if not compatible(unqualified(x), unqualified(y)):
                     self.warn("PC1055", loc, "comparison of distinct pointer types lacks a cast")
+            if _void_ptr(p) != _void_ptr(q):
+                # (A null pointer constant becomes the other type, and what is compared with another void * becomes that)
+                self.convert(*((a, q) if (a.null if a.null or b.null else _void_ptr(q)) else (b, p)))
             return _V(INT, nc=nc)
         if isinstance(p, NullptrT) or isinstance(q, NullptrT):
             other, v = (q, b) if isinstance(p, NullptrT) else (p, a)
             if op in ("Eq", "Ne") and (isinstance(other, (NullptrT, Pointer)) or v.null):
+                self.convert(*((a, q) if isinstance(p, NullptrT) else (b, p)))
                 return _V(INT, nc=nc)
             return self.invalid(op, p, q, loc)
         if isinstance(p, Pointer) and _integral(q) or isinstance(q, Pointer) and _integral(p):
             if not (a.null or b.null):
                 self.warn("PC1055", loc, "comparison between pointer and integer")
+            self.convert(*((b, p) if isinstance(p, Pointer) else (a, q)))
             return _V(INT, nc=nc)
         return self.invalid(op, p, q, loc)
 
@@ -3304,7 +3509,14 @@ class _Checker:
         return r
 
     def choice(self, a: _V, b: _V, loc: c.Loc) -> _V:
-        """The type of a conditional expression (6.5.15)."""
+        """The type of a conditional expression (6.5.15), to which both values are converted."""
+        r = self.choice_type(a, b, loc)
+        if not isinstance(r.ty, Void):
+            self.convert(a, r.ty)
+            self.convert(b, r.ty)
+        return r
+
+    def choice_type(self, a: _V, b: _V, loc: c.Loc) -> _V:
         p, q = a.ty, b.ty
         if isinstance(p, Unknown) or isinstance(q, Unknown):
             return _V(UNKNOWN)
@@ -3354,6 +3566,7 @@ class _Checker:
         if op != "Assign":
             b = self.binary(op.removesuffix("Assign") if op not in ("AndAssign", "XorAssign", "OrAssign") else "Bit" + op.removesuffix("Assign"),
                             self.rvalue(a), self.rvalue(b), e.target, e.value, e.loc)
+            self.computed[id(e)] = b.ty
         self.assign(a.ty, b, e.loc, "assignment to '{0}' from '{1}'", "assigning to")
         return _V(ty, nc=True)
 
@@ -3413,6 +3626,8 @@ class _Checker:
                 self.error("PC1014", e.loc, "case label does not reduce to an integer constant")
             else:
                 values.append(v.val)
+                if self.switch is not None and _integral(self.switch.ty):
+                    self.convert(v, promoted(self.switch.ty))
         if values and self.switch is not None:
             self.case(self.switch, values[0], values[-1], x.loc)
 
@@ -3473,6 +3688,8 @@ class _Checker:
         v = self.value(s.cond)
         if self.not_void(v, s.cond.loc) and not _integral(v.ty):
             self.error("PC1018", s.cond.loc, "switch quantity not an integer")
+        elif not isinstance(v.ty, Unknown):
+            self.convert(v, promoted(v.ty))
         outer, self.switch = self.switch, _Switch(v.ty, v.bits is not None, self.vms[-1])
         self.inner(s.body)
         self.switch = outer

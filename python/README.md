@@ -253,6 +253,45 @@ print(types.sizeof(record))                    # 20
 print([(m.name, m.offset, str(m.type)) for m in record.decl.members])   # [('c', 0, 'char'), ('n', 4, 'int[4]')]
 ```
 
+### For a compiler
+
+A `TypeInfo` also tells what a compiler that lowers the tree, or a tool that reads headers, needs beside the types:
+
+```python
+info = polycparser.TypeInfo()
+unit = polycparser.parse("""
+    enum { N = 4 };
+    static short table[N * 2];
+    double f(char ch) { return ch + table[1]; }
+""", types=info)
+
+print(info.symbols["table"])                   # <Symbol variable table: short int[8]>
+print(info.symbols["f"].type)                  # double (char)
+f = info.symbols["f"].node                     # its definition
+total = f.body[0].stmt.value
+print(info.symbol_of(total.left))              # <Symbol parameter ch: char>
+print(info.conversions_of(total.left))         # to char (the value of the variable), then to int
+print(info.conversions_of(total)[0].type)      # double: that of the function's result
+print(info.value_of(total.right.index))        # 1
+```
+
+| | |
+|---|---|
+| `type_of` | the type of an expression, a type name or the specifiers of a declaration |
+| `value_of` | the value of an integer expression, if it is constant |
+| `conversions_of` | the implicit conversions of a value, in order: `load`, `decay`, `arithmetic`, `assign`, `argument` |
+| `computed_type_of` | the type in which `a += b` is computed |
+| `selected_of` | the expression that `_Generic` chooses |
+| `symbols`, `tags` | the names at file scope, and the structs, unions and enums |
+| `symbol_of` | what a name refers to, or what a declarator, parameter, function or enumerator declares: a `Symbol` with its type, value, linkage and declaration |
+| `parameters_of` | the parameters of a function definition |
+| `place_of` | which member or elements an item of an initializer list is for |
+
+The offset of a member is the sum over `record.decl.find(name)`, which goes through anonymous structs. `types.converted` converts
+an integer to a type.
+
+### Sizes
+
 The sizes, the layout of structs (bit-fields, `packed`, `aligned`, `#pragma pack`, ...) and the types of constants are those of
 GCC on x86-64 Linux; there is no option for another target yet. What the checker does not know (the results of the
 built-in functions of a processor, the layout of an `ms_struct`, ...) has the type `types.Unknown`, about which nothing is reported.
