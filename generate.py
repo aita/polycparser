@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-POLYPACT_VERSION = "0.1.0"
+POLYPACT_VERSION = "0.1.2"
 POLYPACT_ROOT = os.path.join(HERE, "build", "polypact")
 GRAMMARS = ("c.polypact", "c_pp.polypact")
 
