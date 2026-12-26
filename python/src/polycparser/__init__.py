@@ -230,7 +230,7 @@ def _parse_preprocessed(pre: Preprocessed | None, text: str, filename: str, std:
     if checks.check or typed is not None:
         found = semantics.check(unit, text=text, filename=filename, origin=pre.origin if pre is not None else None,
                                 reports=reports if checks.check else (), werror=checks.werror is True, type_reports=typed.reports if typed is not None else (),
-                                type_levels=semantics.type_levels(checks.werror, checks.disable))
+                                type_levels=semantics.type_levels(checks.werror, checks.disable), excused=typed._excused if typed is not None else ())
         errors = [d for d in found if d.severity == "error"]
         if checks.warnings is not None:
             checks.warnings.extend(d for d in found if d.severity != "error")

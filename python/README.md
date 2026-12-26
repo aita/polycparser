@@ -296,9 +296,10 @@ The sizes, the layout of structs (bit-fields, `packed`, `aligned`, `#pragma pack
 GCC on x86-64 Linux, or of the `target` ([below](#targets)). What the checker does not know (the results of the
 built-in functions of a processor, the layout of an `ms_struct`, ...) has the type `types.Unknown`, about which nothing is reported.
 It checks the arguments of GCC's built-in functions, the operands of `asm` and the arguments of attributes, but not everything
-about them ([what it does not check](https://github.com/aita/polycparser/blob/main/SEMANTICS.md#not-checked)). It reports nothing
-for Lua and zlib, and in GCC's own tests, of which it takes 11,073 files, one error that neither GCC 13 nor newer versions report: in
-fact the same error at another line, that where the expression begins. It takes about as long as the parse itself. [`SEMANTICS.md`](https://github.com/aita/polycparser/blob/main/SEMANTICS.md#10-types) lists the
+about them ([what it does not check](https://github.com/aita/polycparser/blob/main/SEMANTICS.md#not-checked)). Where GCC rejects
+something that has a clear meaning, such as `static int a[(int)(1.5 * 2)];`, there is a warning and a tree. It reports nothing
+for Lua and zlib. In 24,098 files of the tests of GCC 15 and Clang, it agrees with GCC 15.2 on whether there is an error in 23,466;
+in 173 it reports one that GCC does not, many of them about features that came after C23 or GCC 13, and in 459 it reports none. It takes about as long as the parse itself. [`SEMANTICS.md`](https://github.com/aita/polycparser/blob/main/SEMANTICS.md#10-types) lists the
 codes. `tools/compare_types.py` compares types and layouts with GCC's for random expressions and structs.
 
 ### Targets
@@ -339,7 +340,8 @@ pointer is 4. What a convention means is for you to say: polycparser only warns 
 `__regcall` meets a pointer without, since the others are all the same on x64.
 
 `#pragma warning` and `#pragma region` do not go to the output. `windows.h`, `winsock2.h` and `intrin.h` of the Windows SDK
-10.0.22621 and MSVC 14.43 pass all the checks. There is no `__asm { }` (nor has MSVC any on x64) and no `__if_exists`.
+10.0.22621 and MSVC 14.43 pass all the checks. The preprocessor writes `__asm { ... }` and `__asm mov eax, 1` as GCC's `asm`, with a
+string for each line (`__asm("mov eax, 1\n");`), whose names nothing looks up. There is no `__if_exists`.
 
 The layouts are compared with Clang's for each target, with random structs (`tools/compare_types.py --gcc clang --target wasm32`).
 The semantic checks without types take `long` for 64 bits on all targets when they look at the width of a bit-field.
