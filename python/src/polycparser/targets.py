@@ -144,27 +144,58 @@ _MICROSOFT = """\
 #define __fastcall __attribute__((__fastcall__))
 #define __thiscall __attribute__((__thiscall__))
 #define __vectorcall __attribute__((__vectorcall__))
-#define _cdecl __cdecl
-#define _stdcall __stdcall
-#define _fastcall __fastcall
-#define __int8 char
-#define __int16 short
-#define __int32 int
-#define __int64 long long
-#define _int64 __int64
-#define __forceinline inline __attribute__((__always_inline__))
-#define _inline inline
+#define __regcall __attribute__((__regcall__))
 #define __unaligned __attribute__((__unaligned__))
 #define __ptr32 __attribute__((__ptr32__))
 #define __ptr64 __attribute__((__ptr64__))
 #define __sptr __attribute__((__sptr__))
 #define __uptr __attribute__((__uptr__))
 #define __w64 __attribute__((__w64__))
+#define __int8 char
+#define __int16 short
+#define __int32 int
+#define __int64 long long
+#define __wchar_t unsigned short
+#define __forceinline inline __attribute__((__always_inline__))
+#define static_assert _Static_assert
 #define __pragma(...) __polycparser_pragma(__VA_ARGS__)
 #define __polycparser_pragma(...) _Pragma(#__VA_ARGS__)
 #define __assume(x) ((x) ? (void)0 : __builtin_unreachable())
 #define __noop(...) ((void)0)
 #define __debugbreak __builtin_trap
+#define __try __seh_try
+#define __except __seh_except
+#define __finally __seh_finally
+#define __leave __seh_leave
+#define __FUNCTION__ __ms_FUNCTION__
+#define __FUNCTIONW__ __ms_FUNCTIONW__
+#define __FUNCSIG__ __ms_FUNCSIG__
+#define __FUNCDNAME__ __ms_FUNCDNAME__
+#define L__FUNCTION__ __ms_FUNCTIONW__
+#define L__ms_FUNCTION__ __ms_FUNCTIONW__
+#define _declspec __declspec
+#define _cdecl __cdecl
+#define _stdcall __stdcall
+#define _fastcall __fastcall
+#define _vectorcall __vectorcall
+#define _int8 __int8
+#define _int16 __int16
+#define _int32 __int32
+#define _int64 __int64
+#define _forceinline __forceinline
+#define _inline __inline
+#define _restrict __restrict
+#define _alignof __alignof
+#define _unaligned __unaligned
+#define _ptr32 __ptr32
+#define _ptr64 __ptr64
+#define _sptr __sptr
+#define _uptr __uptr
+#define _w64 __w64
+#define _try __try
+#define _except __except
+#define _finally __finally
+#define _leave __leave
 """
 
 _LINUX = _ones("__linux__ __linux __gnu_linux__ __unix__ __unix __ELF__") + "#define __USER_LABEL_PREFIX__ \n"

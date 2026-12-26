@@ -200,10 +200,8 @@ def _place(pre: Preprocessed, file: str, line: int) -> str:
 
 def _parse_preprocessed(pre: Preprocessed | None, text: str, filename: str, std: str,
                         typedefs: abc.Iterable[str], checks: _Checks) -> TranslationUnit:
-    levels = semantics.levels(checks.werror, checks.disable) if checks.check else None
-    if checks.check and checks.target is not None and checks.target.microsoft:
-        levels = levels or c.Levels()
-        levels.set("flexible-array-in-union", c.Level.NONE)
+    microsoft = checks.target is not None and checks.target.microsoft
+    levels = semantics.levels(checks.werror, checks.disable, microsoft) if checks.check else None
     reports: list[c.Report] = []
     try:
         unit = _parse_unit(text, features(std), typedefs, levels, reports, 1 if checks.syntax_errors is None else _MAX_SYNTAX_ERRORS)

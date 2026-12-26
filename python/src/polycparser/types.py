@@ -95,7 +95,10 @@ class Complex(Type):
 
 @dataclasses.dataclass(unsafe_hash=True, slots=True)
 class Pointer(Type):
+    """size: in bytes, if it is not that of the target's pointers (Microsoft's __ptr32)."""
+
     to: Type
+    size: int = 0
     weight: int = dataclasses.field(init=False, compare=False, repr=False)  # how many types it is made of
 
     def __post_init__(self) -> None:
@@ -126,11 +129,13 @@ class Vector(Type):
 
 @dataclasses.dataclass(unsafe_hash=True, slots=True)
 class Function(Type):
-    """params: None for `f()` before C23, and for definitions in the style of K&R."""
+    """params: None for `f()` before C23, and for definitions in the style of K&R. convention: the calling convention that
+    it is declared with ("stdcall", "ms_abi", ...), whatever that means on the target; types are equal without it."""
 
     returns: Type
     params: tuple[Type, ...] | None
     variadic: bool = False
+    convention: str = dataclasses.field(default="", compare=False)
     weight: int = dataclasses.field(init=False, compare=False, repr=False)  # how many types it is made of
 
     def __post_init__(self) -> None:
@@ -242,6 +247,7 @@ def _spell(ty: Type, inner: str) -> str:
     """ty around inner, the declarator so far."""
     quals = " ".join(n for q, n in _QUAL_NAMES if ty.quals & q)
     if isinstance(ty, Pointer):
+        quals = f"__ptr{8 * ty.size} {quals}".rstrip() if ty.size else quals
         text = "*" + quals + (" " if quals and inner else "") + inner
         if isinstance(ty.to, (Array, Function)):
             text = f"({text})"
@@ -249,6 +255,8 @@ def _spell(ty: Type, inner: str) -> str:
     if isinstance(ty, Array):
         return _spell(ty.of, f"{inner}[{'*' if ty.vla else '' if ty.length is None else ty.length}]")
     if isinstance(ty, Function):
+        if ty.convention in _REGISTERS:
+            inner = f"(__{ty.convention} {inner[1:]}" if inner[:1] == "(" else f"__{ty.convention} {inner}"
         params = "" if ty.params is None else ", ".join([str(p) for p in ty.params] + (["..."] if ty.variadic else [])) or "void"
         return _spell(ty.returns, f"{inner}({params})")
     if isinstance(ty, (Integer, Floating)):
@@ -346,7 +354,7 @@ def _size(ty: Type, pointer: int) -> int | None:
     if isinstance(ty, (Integer, Floating)):
         return ty.size
     if isinstance(ty, (Pointer, NullptrT)):
-        return pointer
+        return isinstance(ty, Pointer) and ty.size or pointer
     if isinstance(ty, Array):
         n = _size(ty.of, pointer)
         return None if n is None or ty.length is None else n * ty.length
@@ -476,12 +484,14 @@ def compatible(a: Type, b: Type) -> bool:
     if type(a) is not type(b):
         return False
     if isinstance(a, Pointer):
-        return compatible(a.to, t.cast(Pointer, b).to)
+        return a.size == t.cast(Pointer, b).size and compatible(a.to, t.cast(Pointer, b).to)
     if isinstance(a, Array):
         y = t.cast(Array, b)
         return compatible(a.of, y.of) and (a.length is None or y.length is None or a.length == y.length)
     if isinstance(a, Function):
         f = t.cast(Function, b)
+        if a.convention != f.convention and (a.convention in _REGISTERS or f.convention in _REGISTERS):
+            return False
         if not compatible(unqualified(a.returns), unqualified(f.returns)):
             return False
         if a.params is None or f.params is None:
@@ -925,6 +935,11 @@ def _each(names: str, value: _T) -> dict[str, _T]:
     return dict.fromkeys(names.split(), value)
 
 
+_CONVENTIONS = ("cdecl", "stdcall", "fastcall", "thiscall", "vectorcall", "regcall", "ms_abi", "sysv_abi")
+#: The calling conventions that differ from the others on 64-bit machines too
+_REGISTERS = ("vectorcall", "regcall")
+#: The attributes that matter for types
+_USED = frozenset(("aligned", "packed", "vector_size", "mode", "transparent_union", "copy", "ms_struct", "gnu_inline", "ptr32", *_CONVENTIONS))
 #: The number of arguments (the least, the most; None: any) of GCC's attributes, but for those that take one or none and check nothing
 _ATTRIBUTES: dict[str, tuple[int, int | None]] = {
     **_each("packed nocommon common noreturn volatile noinline noclone no_icf noipa leaf always_inline gnu_inline artificial flatten used "
@@ -966,6 +981,9 @@ _ATOMICS: dict[str, int] = {
     "__atomic_load_n": 2, "__atomic_store_n": 3, "__atomic_exchange_n": 3, "__atomic_compare_exchange_n": 6,
     "__atomic_load": 3, "__atomic_store": 3, "__atomic_exchange": 4, "__atomic_compare_exchange": 6,
 }
+
+_C11_ATOMICS = frozenset(("init", "load", "store", "exchange", "compare_exchange_strong", "compare_exchange_weak",
+                          *(f"fetch_{n}" for n in ("add", "sub", "or", "and", "xor", "nand", "max", "min"))))
 
 _ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]+)|([0-7]{1,3})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|(.))", re.DOTALL)
 _SIMPLE_ESCAPES = {"n": 10, "t": 9, "r": 13, "a": 7, "b": 8, "f": 12, "v": 11, "e": 27, "E": 27}
@@ -1176,7 +1194,7 @@ class _Checker:
                     if of_pointer and name == "visibility":
                         continue  # (GCC ignores it)
                     self.attribute(name, item, a.loc)
-                if name in ("aligned", "packed", "vector_size", "mode", "transparent_union", "copy", "ms_struct", "gnu_inline"):
+                if name in _USED:
                     out[name] = [] if item.args is None else list(item.args.args if isinstance(item.args, c.AttrExprs) else t.cast(c.AttrTokens, item.args).tokens)
         return out
 
@@ -1405,6 +1423,10 @@ class _Checker:
                 return
 
     def with_attributes(self, ty: Type, attrs: dict[str, list[t.Any]]) -> Type:
+        if "ptr32" in attrs and self.target.microsoft and isinstance(ty, Pointer) and self.target.pointer != 4:
+            ty = dataclasses.replace(ty, size=4)
+        if isinstance(ty, Function) and (convention := _convention(attrs)):
+            ty = dataclasses.replace(ty, convention=convention)
         if "transparent_union" in attrs and isinstance(ty, Record):
             ty.decl.transparent = True
         if attrs.get("mode"):
@@ -1472,6 +1494,7 @@ class _Checker:
         storage: set[str] = set()
         attrs: dict[str, list[t.Any]] = {}
         self.type_align = 0
+        self.convention = ""
         specs = tuple(specs)
         for i, s in enumerate(specs):
             match s:
@@ -1568,6 +1591,7 @@ class _Checker:
             if "aligned" in attrs:
                 align = max(align, self.alignment(attrs["aligned"]))
         self.type_align = type_align
+        self.convention = _convention(attrs)
         return Unknown(quals=quals) if isinstance(ty, Unknown) else qualified(ty, quals), storage, align
 
     def tag(self, tag: str | None, kind: str, new: bool) -> RecordDecl | EnumDecl:
@@ -1595,6 +1619,7 @@ class _Checker:
                 self.tags[-1][d.tag] = d
         d.transparent = "transparent_union" in attrs
         members: list[Member] = []
+        unnamed: list[tuple[Member, c.Loc]] = []  # those with a named type (Microsoft's extension)
         copied = "copy" in attrs or "ms_struct" in attrs  # its layout is not known then
         n = len(x.fields)
         for i, f in enumerate(x.fields):
@@ -1606,15 +1631,17 @@ class _Checker:
                 continue
             f = t.cast(c.Field, f)
             base, _, align = self.specifiers(f.specs, leading=f.attrs)
-            type_align = self.type_align
             fattrs = self.attributes(f.attrs)
+            type_align, convention = self.type_align, _convention(fattrs) or self.convention
             base = self.with_attributes(base, fattrs)
             if not f.declarators:
                 if isinstance(base, Record) and (base.decl.tag is None or self.target.microsoft and base.decl.members is not None):
                     members.append(Member(None, base, align=align, packed="packed" in fattrs))
+                    if self.target.microsoft and not any(isinstance(s, c.SType) and isinstance(s.spec, c.StructSpec) and s.spec.fields is not None for s in f.specs):
+                        unnamed.append((members[-1], f.loc))
                 continue
             for k, fd in enumerate(f.declarators):
-                self.type_align = type_align
+                self.type_align, self.convention = type_align, convention
                 name, ty = self.declarator(fd.decl, base) if fd.decl is not None else (None, base)
                 own = {**self.attributes(_own(f.specs)), **fattrs, **self.attributes(fd.attrs),
                        **self.attributes(_outer(fd.decl))}
@@ -1641,6 +1668,11 @@ class _Checker:
                         m.type = UNKNOWN
                 copied = copied or "copy" in own
                 members.append(m)
+        for m, loc in unnamed:  # (The checks of the grammar know the members of the others)
+            others = {n for z in members if z is not m for n in ((z.name,) if z.name else z.type.decl.names if isinstance(z.type, Record) else ())}
+            for name in t.cast(Record, m.type).decl.names:
+                if name in others:
+                    self.error("PC1015", loc, f"duplicate member '{name}'")
         self.layout(d, members, attrs, not copied and not any(isinstance(m.type, Unknown) for m in members))
         if d.depth > _MAX_ANONYMOUS:
             return UNKNOWN
@@ -1844,6 +1876,7 @@ class _Checker:
     def declarator(self, d: c.Declarator, ty: Type) -> tuple[str | None, Type]:
         """The name and type of a declarator for specifiers with type ty, whose alignment is type_align if that is not 0."""
         base, type_align = ty, self.type_align
+        convention = self.convention  # of the next function: in `int *__stdcall f(int)`, it comes after the type returned
         while True:
             for qs in d.pointers:
                 q = self.quals(qs)
@@ -1851,6 +1884,7 @@ class _Checker:
                 attrs = self.attributes((a.attr for a in qs if isinstance(a, c.QAttr)), True)
                 if attrs:
                     ty = self.with_attributes(ty, attrs)
+                    convention = _convention(attrs) or convention
             x = d.direct
             while True:
                 match x:
@@ -1861,6 +1895,7 @@ class _Checker:
                     case c.DParen(inner, attrs_):
                         found = self.attributes(attrs_)
                         if found:
+                            convention = ("" if isinstance(ty, Function) else _convention(found)) or convention
                             ty = self.with_attributes(ty, found)
                         d = inner
                         break
@@ -1871,15 +1906,20 @@ class _Checker:
                         x = inner_
                     case c.DFunc(inner_, params):
                         ty = self.prototype(ty, params, x)
+                        if convention and isinstance(ty, Function):
+                            ty.convention = convention
+                        convention = ""
                         x = inner_
                     case c.DOldFunc(inner_, names):
                         self.returnable(ty, x)
-                        ty = _limited(Function(ty, None if not self.c23 else ()))
+                        ty = _limited(Function(ty, None if not self.c23 else (), convention=convention))
+                        convention = ""
                         self.params = ({}, {}, list(names))
                         x = inner_
                     case c.DAttrs(inner_, attrs_):
                         found = self.attributes(attrs_)
                         if found:
+                            convention = _convention(found) or convention
                             ty = self.with_attributes(ty, found)
                         x = inner_
                     case _:
@@ -1983,8 +2023,8 @@ class _Checker:
         if not isinstance(d, c.Declaration):
             return
         base, storage, align = self.specifiers(d.specs, not d.inits, d.attrs)
-        type_align = self.type_align
         attrs = self.attributes(d.attrs)
+        type_align, convention = self.type_align, _convention(attrs) or self.convention
         if attrs:
             base = self.with_attributes(base, attrs)
         self.types[id(d)] = base
@@ -1992,7 +2032,7 @@ class _Checker:
         if not d.inits:
             self.waiting.clear()
         for x in d.inits:
-            self.type_align = type_align
+            self.type_align, self.convention = type_align, convention
             name, ty = self.declarator(x.decl, base)
             own = self.attributes(x.attrs)
             if own:
@@ -2046,6 +2086,8 @@ class _Checker:
         if linked:
             old = old or self.externals.get(name)
         if old is not None and old.kind == "variable" and linked:
+            if isinstance(ty, Function) and isinstance(old.ty, Function) and not ty.convention and old.ty.convention:
+                ty = dataclasses.replace(ty, convention=old.ty.convention)
             implicit = implicit or old.implicit
             if implicit and isinstance(old.ty, Function) and isinstance(ty, Function) and (
                     isinstance(old.ty.returns, Void) or isinstance(ty.returns, Void)):
@@ -2635,6 +2677,8 @@ class _Checker:
         if s is None:
             if name.startswith(("__builtin_", "__sync_", "__atomic_")) or name in ("__FUNCTION__", "__PRETTY_FUNCTION__"):
                 return self.builtin(name)
+            if name == "__noop" and self.target.microsoft:
+                return _V(INT, val=0)
             if name in self.undeclared:
                 pass  # (GCC says it only once)
             elif self.fn is None:
@@ -2738,6 +2782,8 @@ class _Checker:
         return _V(ty, val=_wrap(ty, units[-1]) if units else None)
 
     def e_StringLit(self, e: c.StringLit) -> _V:
+        if any(s.endswith("__") for s in e.parts):  # Microsoft's __FUNCTION__
+            return _V(Array(self.t.wchar if any(s[0] == "L" for s in e.parts) else self.t.char, None, True), lv=True)
         ty = self.t.char
         n = 0
         for s in e.parts:
@@ -3026,6 +3072,8 @@ class _Checker:
         """The call of a builtin whose type is not that of a function (as in check_builtin_function_arguments of GCC)."""
         if name.startswith(("__sync_", "__atomic_")):
             return self.atomic(name, e)
+        if name.startswith("__c11_atomic_"):
+            return self.c11_atomic(name, e)
         if not name.startswith("__builtin_"):
             return None
         short = name[10:]
@@ -3206,6 +3254,39 @@ class _Checker:
                 self.error("PC1021", x.loc, f"invalid element index to '{name}'")
                 return _BAD
         return _V(Vector(a.of, n))
+
+    def c11_atomic(self, name: str, e: c.Call) -> _V:
+        """A call of one of Clang's and Microsoft's __c11_atomic_*, which their <stdatomic.h> is made of."""
+        op = name[len("__c11_atomic_"):]
+        fixed = {"thread_fence": "__atomic_thread_fence", "signal_fence": "__atomic_signal_fence"}.get(op)
+        if fixed is not None:
+            f = t.cast(Function, self.t.builtin(fixed))
+            self.arguments(e, name, f)
+            return _V(f.returns, nc=True)
+        vs = [self.value(x) for x in e.args]
+        ok = all([self.not_void(v, x.loc) for v, x in zip(vs, e.args)])
+        if op == "is_lock_free":
+            return _V(BOOL)
+        n = {"init": 2, "load": 2, "store": 3, "exchange": 3, "compare_exchange_strong": 5, "compare_exchange_weak": 5}.get(op, 3)
+        if op not in _C11_ATOMICS:
+            self.error("PC1001", e.callee.loc, f"implicit declaration of function '{name}'")
+            return _BAD
+        if len(vs) != n:
+            self.error("PC1010", e.loc, f"too {'few' if len(vs) < n else 'many'} arguments to function '{name}'")
+            return _BAD
+        ty = vs[0].ty
+        if not ok or isinstance(ty, Pointer) and isinstance(ty.to, Unknown):
+            return _BAD
+        if not isinstance(ty, Pointer) or not is_complete(ty.to) or op.startswith("fetch") and not (_scalar(ty.to) and unqualified(ty.to) != BOOL):
+            self.error("PC1021", e.args[0].loc, f"operand type '{ty}' is incompatible with argument 1 of '{name}'")
+            return _BAD
+        of = unqualified(ty.to)
+        exchange = op.startswith("compare")
+        if op != "load":
+            k = 2 if exchange else 1
+            to = self.t.ptrdiff if op.startswith("fetch") and isinstance(of, Pointer) else of
+            self.assign(to, vs[k], e.args[k].loc, f"passing argument {k + 1} of '{name}'", "", f"incompatible type for argument {k + 1} of '{name}'")
+        return _V(BOOL if exchange else VOID if op in ("init", "store") else of, nc=True)
 
     def atomic(self, name: str, e: c.Call) -> _V:
         """A call of one of the generic __sync_* and __atomic_* (sync_resolve_size, get_atomic_generic_size of GCC)."""
@@ -3403,11 +3484,14 @@ class _Checker:
             return _BAD
         if x.reg:
             self.error("PC1017", e.loc, f"address of register variable '{o.name}' requested" if isinstance(o, c.Ident) else "address of register variable requested")
+        size = 0  # (`&*p` has the size of p)
+        if isinstance(o, c.Unary) and _name(o.op) == "Deref" and isinstance(p := self.types.get(id(o.arg)), Pointer):
+            size = p.size
         s = o
         while isinstance(s, (c.Member, c.Index)) and not isinstance(s, c.PtrMember):
             s = s.base
         sym = self.lookup(s.name) if isinstance(s, c.Ident) else None
-        return _V(Pointer(x.ty), nc=x.nc or sym is not None and sym.auto and sym.kind == "variable" and not isinstance(sym.ty, (Pointer, Function)))
+        return _V(Pointer(x.ty, size), nc=x.nc or sym is not None and sym.auto and sym.kind == "variable" and not isinstance(sym.ty, (Pointer, Function)))
 
     def measure(self, ty: Type, loc: c.Loc, what: str) -> bool:
         if isinstance(ty, Unknown):
@@ -3422,7 +3506,7 @@ class _Checker:
         if v.bits is not None:
             self.error("PC1017", e.loc, "'sizeof' applied to a bit-field")
         elif self.measure(v.ty, e.loc, "sizeof"):
-            return _V(self.t.size, val=self.sizeof(v.ty), nc=isinstance(v.ty, Array) and _is_vla(v.ty) and not isinstance(e.arg, c.FuncName))
+            return _V(self.t.size, val=self.sizeof(v.ty), nc=isinstance(v.ty, Array) and _is_vla(v.ty) and not isinstance(e.arg, (c.FuncName, c.StringLit)))
         return _V(self.t.size)
 
     def e_SizeofType(self, e: c.SizeofType) -> _V:
@@ -3446,6 +3530,19 @@ class _Checker:
             self.error("PC1017", e.loc, "'__alignof__' applied to a bit-field")
         # (A variable or member can be aligned more than its type)
         return _V(self.t.size)
+
+    def is_address(self, e: c.Expr) -> bool:
+        """Whether a constant expression, casts apart, is the address of an object or function (and no number made a pointer)."""
+        while isinstance(e, c.Cast):
+            e = e.arg
+        if isinstance(e, c.Unary) and _name(e.op) == "Addr":
+            e = e.arg
+            while isinstance(e, (c.Member, c.PtrMember, c.Index)):
+                e = e.base
+            if isinstance(e, c.Unary) and _name(e.op) == "Deref":
+                return self.is_address(e.arg)
+            return isinstance(e, (c.Ident, c.StringLit, c.CompoundLit)) or self.is_address(e)
+        return isinstance(e, (c.Ident, c.StringLit)) and isinstance(self.types.get(id(e)), (Pointer, Array, Function)) or isinstance(e, c.LabelAddr)
 
     def e_Cast(self, e: c.Cast) -> _V:
         ty = self.type_name(e.ty)
@@ -3508,6 +3605,11 @@ class _Checker:
                 pass
         elif isinstance(to, Pointer) and isinstance(to.to, Void) and not to.to.quals and v.null and not v.null_ptr:
             r.null_ptr = True
+        if _integral(to) and to != BOOL and v.val is None and not v.nc and not self.target.microsoft:
+            # A part of the address of an object is no constant (but Microsoft's compiler takes it for one)
+            size = self.sizeof(to)
+            if size is not None and size < self.target.pointer and self.is_address(e.arg):
+                r.nc = True
         return r
 
     def e_Binary(self, e: c.Binary) -> _V:
@@ -3704,9 +3806,9 @@ class _Checker:
             quals = _quals_of(x) | _quals_of(y)
             u, v = unqualified(x), unqualified(y)
             if compatible(u, v):
-                return _V(Pointer(qualified(composite(u, v), quals)))
+                return _V(Pointer(qualified(composite(u, v), quals), p.size if p.size == q.size else 0))
             if isinstance(x, Void) or isinstance(y, Void):
-                return _V(Pointer(qualified(VOID, quals)))
+                return _V(Pointer(qualified(VOID, quals), p.size if p.size == q.size else 0))
             self.warn("PC1053", loc, "pointer type mismatch in conditional expression")
             return _V(Pointer(VOID))
         for m, n, other in ((p, q, b), (q, p, a)):
@@ -3825,8 +3927,11 @@ class _Checker:
         self.stmt(s.body)
 
     def s_Compound(self, s: c.Compound) -> None:
+        self.block(s.body)
+
+    def block(self, items: t.Iterable[c.BlockItem]) -> None:
         self.enter()
-        self.items(s.body)
+        self.items(items)
         self.leave()
 
     def s_ExprStmt(self, s: c.ExprStmt) -> None:
@@ -3881,6 +3986,20 @@ class _Checker:
             self.expr(s.step)
         self.inner(s.body)
         self.leave()
+
+    def s_TryExcept(self, s: c.TryExcept) -> None:
+        self.block(s.body)
+        v = self.value(s.filter)
+        if self.not_void(v, s.filter.loc):
+            if not _integral(v.ty) and not isinstance(v.ty, Unknown):
+                self.error("PC1018", s.filter.loc, f"filter expression has non-integral type '{v.ty}'")
+            elif not isinstance(v.ty, Unknown):
+                self.convert(v, INT)
+        self.block(s.handler)
+
+    def s_TryFinally(self, s: c.TryFinally) -> None:
+        self.block(s.body)
+        self.block(s.finalizer)
 
     def s_GotoPtr(self, s: c.GotoPtr) -> None:
         self.assign(Pointer(qualified(VOID, CONST)), self.expr(s.target), s.target.loc, "computed goto to '{0}' from '{1}'", "going to")
@@ -4035,6 +4154,11 @@ def _own(specs: t.Sequence[c.Spec]) -> t.Iterator[c.Attribute]:
         else:
             defined = isinstance(s, c.SType) and (
                 isinstance(s.spec, c.StructSpec) and s.spec.fields is not None or isinstance(s.spec, c.EnumSpec) and s.spec.items is not None)
+
+
+def _convention(attrs: dict[str, list[t.Any]]) -> str:
+    """The calling convention among attributes, the last one; "" if there is none."""
+    return next((n for n in reversed(attrs) if n in _CONVENTIONS), "")
 
 
 def _aligning(attrs: t.Iterable[c.Attribute]) -> t.Iterator[c.Attribute]:

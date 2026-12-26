@@ -424,7 +424,7 @@ class Macro:
         """For a body without `#`, `##` or `__VA_OPT__` operators, the index of the parameter each
         body token names (-1 for none), so that substitution is a plain copy; else None."""
         if not self._slots_known:
-            ops = ("##", "%:%:") if self.params is None else ("##", "%:%:", "#", "%:")
+            ops = ("##", "%:%:") if self.params is None else ("##", "%:%:", "#", "%:", "#@")
             index = self.index
             slots: list[int] | None = []
             for tk in self.body:
@@ -1684,7 +1684,7 @@ class Preprocessor:
         def operand(seq: list[Token], i: int) -> tuple[list[Token], int]:
             """A `##` operand starting at seq[i], unexpanded: (tokens or [placemarker], next index)."""
             tk = seq[i]
-            if args is not None and tk.text in ("#", "%:") and i + 1 < len(seq):
+            if args is not None and tk.text in ("#", "%:", "#@") and i + 1 < len(seq):
                 s = stringize(seq, i)
                 if s is not None:
                     return s
@@ -1703,7 +1703,10 @@ class Preprocessor:
             p = param(nxt)
             if p >= 0:
                 assert args is not None
-                return [self._stringize(args[p], seq[i])], i + 2
+                made = self._stringize(args[p], seq[i])
+                if seq[i].text == "#@":
+                    made.kind, made.text = CHAR, "'" + made.text[1:-1].replace('\\"', '"') + "'"
+                return [made], i + 2
             if is_va_opt(nxt):
                 inner, j = va_opt_group(seq, i + 1)
                 res = [x for x in subst_seq(inner) if x.kind != PLACEMARKER] if va_nonempty() else []
@@ -1743,7 +1746,7 @@ class Preprocessor:
                         out.extend(rhs[1:])
                     continue
                 pasted_next = i + 1 < n and seq[i + 1].text in ("##", "%:%:")
-                if args is not None and text in ("#", "%:") and i + 1 < n:
+                if args is not None and text in ("#", "%:", "#@") and i + 1 < n:
                     s = stringize(seq, i)
                     if s is not None:
                         out.extend(s[0])
@@ -1770,6 +1773,8 @@ class Preprocessor:
                         e = copies(arg_expanded(p))
                         if e:
                             e[0].space = tk.space
+                        elif p == va and self.microsoft and out and out[-1].text == ",":
+                            out.pop()  # Microsoft's compiler takes the comma out without `##`
                         out.extend(e or [self._placemarker(tk)])
                     i += 1
                     continue
@@ -1836,6 +1841,8 @@ class Preprocessor:
                 if e is None:
                     e = expanded[p] = self._expand_list(args[p])
                 if not e:
+                    if self.microsoft and m.variadic and args and p == len(args) - 1 and result and result[-1].text == ",":
+                        result.pop()  # Microsoft's compiler takes the comma out without `##`
                     continue
                 src = e
                 self.n_tokens += len(e)
@@ -2041,6 +2048,11 @@ class Preprocessor:
                 return
             if params is not None:
                 names = set(params)
+                if self.microsoft:  # `#@x` makes a character constant
+                    for j in range(len(body) - 2, -1, -1):
+                        if body[j].text == "#" and body[j + 1].text == "@" and not body[j + 1].space:
+                            body[j].text = "#@"
+                            del body[j + 1]
                 for j, tk in enumerate(body):
                     if tk.text in ("#", "%:") and (j + 1 >= len(body) or (
                             body[j + 1].text not in names and not (body[j + 1].text == "__VA_OPT__" and variadic))):

@@ -153,6 +153,7 @@ and `Diagnostic.code` holds the code. The name of a diagnostic is the kebab-case
 | PC0809 | `switch-into-statement-expression` | `SwitchIntoStatementExpression` | error | `switch jumps into statement expression` |
 | PC0810 | `non-variable-in-for-loop` | `NonVariableInForLoop { name: string }` | error | `declaration of non-variable 'T' in 'for' loop initial declaration` |
 | PC0811 | `tag-in-for-loop` | `TagInForLoop { tag: string }` | error | `'struct s' declared in 'for' loop initial declaration` |
+| PC0812 | `leave-outside` | `LeaveOutside` | error | `'__leave' statement not in a __try block` |
 | PC0901 | `duplicate-case` | `DuplicateCase { value: int }` | warning | `duplicate case value` |
 | PC0902 | `overlapping-case` | `OverlappingCase { first: int, last: int }` | warning | `duplicate (or overlapping) case value` |
 | PC0903 | `case-not-integer` | `CaseNotInteger` | warning | `case label does not reduce to an integer constant` |

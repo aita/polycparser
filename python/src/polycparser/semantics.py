@@ -75,7 +75,7 @@ def check(unit: TranslationUnit, *, text: str = "", filename: str = "<stdin>",
     return [d for _, _, d in found]
 
 
-def levels(werror: bool | t.Iterable[str] = False, disable: t.Iterable[str] = ()) -> Levels | None:
+def levels(werror: bool | t.Iterable[str] = False, disable: t.Iterable[str] = (), microsoft: bool = False) -> Levels | None:
     """The levels of the diagnostics for these options (None: the defaults).
 
     werror: names or codes (`duplicate-case`, `PC0901`) of diagnostics to report as errors (a
@@ -83,10 +83,14 @@ def levels(werror: bool | t.Iterable[str] = False, disable: t.Iterable[str] = ()
     it needs no levels. disable: names or codes of diagnostics not to report; only warnings and
     pedantic errors (`pedantic-...`, reported in the ISO dialects only) can be disabled, not the
     errors of C's constraints. Raises ValueError for an unknown name or code, or a diagnostic that
-    cannot be disabled."""
-    if (werror is True or werror is False) and not disable:
+    cannot be disabled. microsoft: what Microsoft's compiler takes is no error."""
+    if (werror is True or werror is False) and not disable and not microsoft:
         return None
     lv = Levels()
+    if microsoft:
+        lv.set("flexible-array-in-union", Level.NONE)
+        lv.set("flexible-array-alone", Level.NONE)  # (after a member that is a struct with a name, too)
+        lv.set("static-follows-non-static", Level.WARNING)
     if werror is not True and werror is not False:
         for name in werror:
             if not lv.set(name, Level.ERROR) and _type_code(name) is None:
