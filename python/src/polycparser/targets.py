@@ -135,14 +135,14 @@ def _ones(names: str) -> str:
     return "".join(f"#define {n} 1\n" for n in names.split())
 
 
-#: Microsoft's keywords in GNU C, much as MinGW's headers have them. (On 64-bit machines its compiler ignores the calling
-#: conventions but __vectorcall)
+#: Microsoft's keywords in GNU C, much as MinGW's headers have them. Those that may mean nothing, such as the calling
+#: conventions on 64-bit machines, are attributes too: what they mean is for the users of the tree to say
 _MICROSOFT = """\
 #define __declspec(...) __attribute__((__VA_ARGS__))
-#define __cdecl
-#define __stdcall
-#define __fastcall
-#define __thiscall
+#define __cdecl __attribute__((__cdecl__))
+#define __stdcall __attribute__((__stdcall__))
+#define __fastcall __attribute__((__fastcall__))
+#define __thiscall __attribute__((__thiscall__))
 #define __vectorcall __attribute__((__vectorcall__))
 #define _cdecl __cdecl
 #define _stdcall __stdcall
@@ -154,12 +154,12 @@ _MICROSOFT = """\
 #define _int64 __int64
 #define __forceinline inline __attribute__((__always_inline__))
 #define _inline inline
-#define __unaligned
-#define __ptr32
-#define __ptr64
-#define __sptr
-#define __uptr
-#define __w64
+#define __unaligned __attribute__((__unaligned__))
+#define __ptr32 __attribute__((__ptr32__))
+#define __ptr64 __attribute__((__ptr64__))
+#define __sptr __attribute__((__sptr__))
+#define __uptr __attribute__((__uptr__))
+#define __w64 __attribute__((__w64__))
 #define __pragma(...) __polycparser_pragma(__VA_ARGS__)
 #define __polycparser_pragma(...) _Pragma(#__VA_ARGS__)
 #define __assume(x) ((x) ? (void)0 : __builtin_unreachable())

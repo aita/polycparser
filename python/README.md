@@ -327,12 +327,14 @@ Neither are the macros of a compiler, for which headers often look: `defines={"_
 `{"_MSC_VER": "1943"}` tells them what to take polycparser for. With `compiler`, the macros are those of that compiler.
 
 `X86_64_WINDOWS` also has Microsoft's extensions (`microsoft=True` in a target), which the Windows headers are written in:
-`__declspec` (the same as `__attribute__`; `align` too), `__int8` to `__int64`, `__forceinline`, `__stdcall` and the other calling
-conventions (which mean nothing on 64-bit machines, except `__vectorcall`), `__pragma`, `__assume`, `__noop`, the suffixes `i64` and
-`ui64`, unnamed members of a named struct type, and flexible array members in unions. The keywords are macros for GNU C, as in the
-headers of MinGW, so the AST has no nodes for them. `#pragma warning` and `#pragma region` do not go to the output. `windows.h`,
-`winsock2.h` and `intrin.h` of the Windows SDK 10.0.22621 and MSVC 14.43 pass all the checks. There is no `__try`, `__asm { }` nor a
-32-bit `__ptr32`.
+`__declspec` (the same as `__attribute__`; `align` too), `__int8` to `__int64`, `__forceinline`, `__stdcall` and the other
+calling conventions, `__pragma`, `__assume`, `__noop`, the suffixes `i64` and `ui64`, unnamed members of a named struct type,
+and flexible array members in unions. The keywords are macros for GNU C, as in the headers of MinGW. `__cdecl`, `__stdcall`,
+`__fastcall`, `__thiscall`, `__vectorcall`, `__unaligned`, `__ptr32`, `__ptr64`, `__sptr`, `__uptr` and `__w64` are attributes
+with their names: `int (__stdcall *f)(int)` is `int (__attribute__((__stdcall__)) *f)(int)`, whose `DParen` has the attribute in
+`attrs`. polycparser gives them no meaning (to a 64-bit compiler most have none), and they are not in the types of `TypeInfo`.
+`#pragma warning` and `#pragma region` do not go to the output. `windows.h`, `winsock2.h` and `intrin.h` of the Windows SDK
+10.0.22621 and MSVC 14.43 pass all the checks. There is no `__try`, `__asm { }` nor a 32-bit `__ptr32`.
 
 The layouts are compared with Clang's for each target, with random structs (`tools/compare_types.py --gcc clang --target wasm32`).
 The semantic checks without types take `long` for 64 bits on all targets when they look at the width of a bit-field.
