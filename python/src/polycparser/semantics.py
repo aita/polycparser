@@ -39,7 +39,7 @@ def check(unit: TranslationUnit, *, text: str = "", filename: str = "<stdin>",
     linemarkers in text, or filename and the line). levels sets the level of diagnostics; reports
     are those of the parse, which has run the checks (else they run here); with
     werror, warnings are reported as errors. type_reports: those of polycparser.types to put among them, but for those on a line
-    that has another; type_levels: from type_levels. The diagnostics are in the order of the source."""
+    that has another as severe; type_levels: from type_levels. The diagnostics are in the order of the source."""
     # The check function recurses as deep as the AST, and along lists (GCC's limits tests nest
     # declarators by the thousand, and have 100000 declarations)
     if reports is None:
@@ -63,11 +63,12 @@ def check(unit: TranslationUnit, *, text: str = "", filename: str = "<stdin>",
         code = info.code if info is not None else None
         severity = "error" if werror else str(r.level)
         found.append((line, col, Diagnostic(severity, r.message, file, src_line, col, code)))
-    taken = {line for line, _, _ in found}
+    # (A warning of theirs, which know no types, does not hide an error)
+    taken = {line: d.severity for line, _, d in sorted(found, key=lambda x: x[2].severity == "error")}
     for x in type_reports:
         line, col = x.loc.start.line, x.loc.start.col
         severity = (type_levels or {}).get(x.code) or ("error" if werror else x.severity)
-        if line == 0 or line in taken or severity == "none" or x.severity == "warning" and lines.in_system_header(line):
+        if line == 0 or severity == "none" or line in taken and (taken[line] == "error" or severity != "error") or x.severity == "warning" and lines.in_system_header(line):
             continue
         file, src_line = origin(line) if origin is not None else lines.origin(line)
         found.append((line, col, Diagnostic(severity, x.message, file, src_line, col, x.code)))

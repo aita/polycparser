@@ -394,7 +394,7 @@ Corner cases found against GCC:
 ## 10 Types
 
 These need the types of expressions, so they are not in the grammar but in `python/src/polycparser/types.py`, and run only when asked
-for (`types=True`, `--types`). They do not repeat what the checks above report on the same line, and their warnings are not reported
+for (`types=True`, `--types`). They do not repeat what the checks above report on the same line (but an error is reported beside a warning), and their warnings are not reported
 in system headers. The levels are those of GCC 13: what it accepts with a warning that is on by default is a warning here.
 
 | Code | Name | What |
@@ -422,6 +422,7 @@ in system headers. The levels are those of GCC 13: what it accepts with a warnin
 | PC1021 | `invalid-builtin-argument` | an argument that a built-in function of GCC without a fixed type does not take: `__builtin_isnan(1)`, `__atomic_load_n` of a `float *`, a `va_start` in a function without `...` |
 | PC1022 | `invalid-asm-operand` | a constraint of `asm` that does not fit its operand (an output without `=`, an input that matches no output), a name of an operand that there is not, or twice |
 | PC1023 | `invalid-attribute-argument` | an argument that an attribute of GCC does not take, or too few or too many: `aligned(3)`, `section(1)`, a `vector_size` that is no multiple of the element |
+| PC1024 | `invalid-constant` | a constant or string literal that is none: `08`, `1.e`, `1uu`, `"\x"` |
 | PC1051 | `implicit-function-declaration` | a call of a function that is not declared (in C89 this is fine, in C23 it is PC1001) |
 | PC1052 | `int-conversion` | a pointer from an integer, or the reverse, without a cast |
 | PC1053 | `incompatible-pointer-types` | a pointer from one to another type |
@@ -445,6 +446,8 @@ and
 
 - of built-in functions: those of a single processor (`__builtin_ia32_...`), `<tgmath.h>`'s `__builtin_tgmath`, the forms with a
   size at the end (`__atomic_load_4`), and what GCC finds only when it generates code (that `__builtin_return_address` has a constant);
+- of constants: the comma operator in the initializer of a static object, and `static` or `extern` arrays in a function whose
+  size is not constant;
 - of `asm`: whether a register or constant can hold the operand, the names of registers, and `asm` outside of functions;
 - of attributes: those of a single processor, those in brackets (`[[gnu::aligned(3)]]`), and whether an attribute can be where it is.
 
